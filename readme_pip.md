@@ -33,7 +33,7 @@ Full [documentation on GitHub](https://github.com/ionbus/ionbus_parquet_cache).
 ## Requirements
 
 - Python >= 3.9
-- See `requirements.txt` for runtime dependencies
+- See `pyproject.toml` under `[project].dependencies` for runtime dependencies
 
 ## License
 

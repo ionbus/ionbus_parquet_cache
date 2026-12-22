@@ -32,3 +32,7 @@ build/
 .oldgit/ 
 .pytest_cache
 .DS_Store
+
+# Generated build and test files
+*.py[cod]
+.ruff_cache/

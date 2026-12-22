@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools==71.0.0", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["setuptools>=84", "wheel", "ionbus-build>=1.1.0.0,<2"]
+build-backend = "ionbus_build.backend"
 
 [project]
 name = "ionbus-parquet-cache"
@@ -15,12 +15,38 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: OS Independent",
 ]
-dynamic = ["dependencies", "version"]
+dynamic = ["version"]
+dependencies = [
+    "duckdb>=1.0",
+    "ionbus-utils>=1.3",
+    "pandas>=1.3",
+    "polars",
+    "pyarrow>=16.0.1",
+    "pydantic>=2.7.2",
+    "pyyaml>=6.0.1",
+    "typing_extensions>=4.7.1",
+    "backports.strenum>=0.4.1; python_version < \"3.11\"",
+    "eval-type-backport; python_version < \"3.10\"",
+]
 
 [project.urls]
+Documentation = "https://github.com/ionbus/ionbus_parquet_cache/blob/main/README.md"
 Homepage = "https://github.com/ionbus/ionbus_parquet_cache"
 Repository = "https://github.com/ionbus/ionbus_parquet_cache"
 PyPI = "https://pypi.org/project/ionbus-parquet-cache/"
 
-[tool.setuptools.dynamic]
-dependencies = { file = ["requirements.txt"] }
+[tool.ionbus-build]
+conda_channels = ["conda-forge", "ionbus"]
+anaconda_user = "ionbus"
+include_readmes = true
+exclude_directories = ["tests", "integration_tests"]
+include_files = ["*.md", "historic_mds/*.md"]
+
+[tool.ionbus-build.conda]
+check_version = true
+summary = "Versioned Parquet dataset management with snapshot support"
+description = """
+Tools for managing versioned Parquet datasets with date partitioning,
+snapshot history, YAML-driven dataset creation, multi-cache lookup,
+and CLI workflows for update, cleanup, and cache synchronization.
+"""

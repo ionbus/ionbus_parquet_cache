@@ -44,9 +44,6 @@ def _parse_cache_dir(v: Any) -> str | Path:
     return Path(v)
 
 
-CacheDirField = Annotated[str | Path, BeforeValidator(_parse_cache_dir)]
-
-
 class ParquetDataset(PDYaml, ABC):
     """
     Abstract base class for parquet datasets with snapshot versioning.
@@ -65,7 +62,7 @@ class ParquetDataset(PDYaml, ABC):
     is_dated_dataset_type: ClassVar[bool] = False
     date_col: str | None = None
 
-    cache_dir: CacheDirField  # type: ignore[assignment]
+    cache_dir: Annotated[str | Path, BeforeValidator(_parse_cache_dir)]
     current_suffix: str | None = None
 
     @property
