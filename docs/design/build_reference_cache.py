@@ -13,7 +13,7 @@ from ionbus_parquet_cache.bucketing import (
     instrument_bucket,
 )
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots
-from ionbus_parquet_cache.site_catalog import publish_catalog
+from ionbus_parquet_cache.publish_catalog import publish_from_yaml
 from ionbus_parquet_cache.snapshot_manifest import (
     Manifest,
     file_reference,
@@ -130,40 +130,34 @@ def build_reference_cache(site: Path) -> None:
         )
     )
 
-    datasets = []
-    for store in [prices, quotes, calendar]:
-        manifest = store.open()
-        datasets.append(
-            {
-                "site_id": "example",
-                "cache_id": "market",
-                "kind": store.kind,
-                "name": store.name,
-                "relative_path": store.root.relative_to(cache).as_posix(),
-                "tags": ["reference"],
-                "schema_summary": [
-                    {"name": field.name, "type": str(field.type)}
-                    for field in manifest.schema
-                ],
-            }
-        )
-    publish_catalog(
-        site / "catalog.duckdb",
-        site={
-            "site_id": "example",
-            "name": "Example",
-            "catalog_uri": "catalog.duckdb",
-        },
-        caches=[
-            {
-                "site_id": "example",
-                "cache_id": "market",
-                "name": "Market",
-                "root_uri": "market",
-            }
-        ],
-        datasets=datasets,
+    (site / "site.yaml").write_text(
+        """site_id: example
+name: Example
+catalog_uri: catalog.duckdb
+caches:
+  market:
+    name: Market
+    root_uri: market
+    local_root: market
+    listing: market.yaml
+""",
+        encoding="utf-8",
     )
+    (site / "market.yaml").write_text(
+        """dated:
+  Daily_prices:
+    tags: [reference]
+    expected_frequency: daily
+    expected_coverage: Previous trading day
+  Quotes:
+    tags: [reference]
+non-dated:
+  calendar:
+    tags: [reference]
+""",
+        encoding="utf-8",
+    )
+    publish_from_yaml(site / "site.yaml", site / "catalog.duckdb")
 
 
 if __name__ == "__main__":

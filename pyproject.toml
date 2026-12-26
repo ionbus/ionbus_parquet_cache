@@ -30,6 +30,7 @@ dependencies = [
 ]
 
 [project.scripts]
+publish-catalog = "ionbus_parquet_cache.publish_catalog:main"
 import-npd = "ionbus_parquet_cache.import_npd:v2_main"
 repair-cache = "ionbus_parquet_cache.local_repair:main"
 yaml-create-datasets = "ionbus_parquet_cache.yaml_create_datasets:v2_main"

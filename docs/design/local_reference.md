@@ -11,7 +11,8 @@ in a separate root.
 
 The installed v2 commands are `convert-cache`, `sync-cache`, `cleanup-cache`,
 `restore-cache`, `rename-cache`, `subset-cache`, `yaml-create-datasets`,
-`update-cache`, `import-npd` and `repair-cache`. Use `convert-cache` only
+`update-cache`, `import-npd`, `repair-cache` and `publish-catalog`.
+Use `convert-cache` only
 with trusted 1.x input. The other commands operate on local v2 caches.
 
 Staged files use normal file permissions subject to the process umask and
@@ -62,6 +63,65 @@ print(prices.dataset(current).to_table())    # Arrow
 print(prices.read_provenance(current))
 print(prices.read_data(prices.open("1H4DW00")))  # one trading day
 ```
+
+## Publish a site catalog
+
+The reference generator writes `site.yaml` and `market.yaml` alongside
+the sample catalog. Use the same command to preview or republish it.
+
+```bash
+cd /tmp/ionbus-reference
+publish-catalog site.yaml catalog.duckdb --dry-run
+publish-catalog site.yaml catalog.duckdb
+```
+
+The preview builds a temporary database, reads it back and prints the
+public site, cache and dataset rows as JSON. Publication validates a
+staged DuckDB file before replacing the destination. An existing output
+must be a readable catalog for the same site ID.
+
+Each cache ID in the site YAML has a public name and root URI. Set
+`local_root` to the cache directory on the publisher's machine and
+`listing` to its listing YAML. Both paths resolve relative to the site
+YAML and stay out of the export. Keep these operator files outside a
+public web root. For a hosted site the definition might look like this.
+
+```yaml
+site_id: example
+name: Example
+catalog_uri: https://example.org/catalog.duckdb
+caches:
+  market:
+    name: Market
+    root_uri: https://example.org/market
+    local_root: market
+    listing: market.yaml
+```
+
+In `market.yaml`, list each dataset under its kind. An empty mapping
+uses defaults. Unlisted datasets stay out of the catalog and remain
+accessible to anyone with direct read access.
+
+```yaml
+dated:
+  Daily_prices:
+    tags: [prices, daily]
+    expected_frequency: daily
+    expected_coverage: Previous trading day
+  Quotes: {}
+non-dated:
+  calendar:
+    description: Exchange holidays
+    include_schema: false
+```
+
+The publisher opens the current manifest for each listed dataset.
+Dated listings inherit the saved description unless overridden. Other
+descriptions are blank by default. Schema summaries include Arrow field
+names and types unless `include_schema` is false. Notes, provenance,
+source settings, snapshot IDs and actual coverage stay out of the export.
+Rebuild the catalog after a listing or advertised schema changes. Routine
+dataset updates leave the catalog alone.
 
 ## Dataset and registry APIs
 

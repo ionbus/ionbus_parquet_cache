@@ -119,7 +119,9 @@ def loads(raw: bytes) -> Any:
         raise ValidationError(f"Invalid snapshot JSON: {exc}") from exc
 
 
-def load_yaml_metadata(text: str | TextIO) -> Any:
+def load_yaml_metadata(
+    text: str | TextIO, *, reject_duplicates: bool = False
+) -> Any:
     """Validate raw mapping keys before YAML can merge True with 1."""
     import yaml
 
@@ -127,6 +129,7 @@ def load_yaml_metadata(text: str | TextIO) -> Any:
         def construct_mapping(self, node, deep=False):
             # Inspect inline merge keys too, before dict construction.
             self.flatten_mapping(node)
+            seen = set()
             for key_node, _ in node.value:
                 key = self.construct_object(key_node, deep=deep)
                 if type(key) not in (int, str):
@@ -142,6 +145,12 @@ def load_yaml_metadata(text: str | TextIO) -> Any:
                         f"Unsupported YAML key ({type(key).__name__}). "
                         f"{hint}\n{key_node.start_mark}"
                     )
+                if reject_duplicates:
+                    if key in seen:
+                        raise ValidationError(
+                            f"Duplicate YAML key {key!r} at {key_node.start_mark}"
+                        )
+                    seen.add(key)
             return super().construct_mapping(node, deep=deep)
 
     return yaml.load(text, Loader=MetadataLoader)

@@ -218,8 +218,10 @@ The default limits are 256 MiB per catalog file, one million rows across
 the core tables and 1 MiB per field measured as UTF-8 text, including
 the complete text representation of a list.
 
-The proposed `publish-catalog` command runs under the site operator's control.
-It combines the site definition with each cache's listing YAML. Key listings
+The site operator runs `publish-catalog site.yaml catalog.duckdb`.
+Use `--dry-run` to inspect the public rows first. The
+[local publisher](docs/design/local_reference.md#publish-a-site-catalog)
+combines the site definition with each cache's listing YAML. Key listings
 by dataset kind and name. The YAML selects visible datasets and stores optional
 description overrides, tags and expected delivery details. A dated dataset can
 supply its existing description. For non-dated datasets allow a description
