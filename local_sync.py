@@ -218,7 +218,11 @@ def _sources(root: Path, names: list[str] | None) -> list[LocalSnapshots]:
             for p in root.iterdir()
             if p.is_dir()
             and p.name not in ("yaml", "code", "non-dated")
-            and ((p / "latest").exists() or (p / "_meta_data").is_dir())
+            and (
+                (p / "latest").exists()
+                or (p / "_meta_data").is_dir()
+                or os.path.lexists(p / _RECORD)
+            )
         ]
         folder = root / "non-dated"
         if folder.is_dir():
@@ -239,12 +243,7 @@ def _sources(root: Path, names: list[str] | None) -> list[LocalSnapshots]:
     return stores
 
 
-def _plan_sources(
-    src: Path, dst: Path, include_yaml: bool, include_code: bool
-) -> tuple[list[_Copy], dict | None]:
-    """Track the last synchronized version of each cache-wide source file."""
-    if not (include_yaml or include_code):
-        return [], None
+def _source_records(dst: Path) -> dict:
     record = dst / _SOURCE_FILES
     previous = {}
     if os.path.lexists(record):
@@ -258,8 +257,29 @@ def _plan_sources(
             isinstance(v, dict) for v in previous.values()
         ):
             raise SyncError(f"Invalid source file record: {record}")
+    return previous
+
+
+def _write_source_records(dst: Path, records: dict) -> None:
+    with staged_file(dst / _SOURCE_FILES) as staged:
+        staged.write_text(
+            json.dumps(records, sort_keys=True), encoding="utf-8"
+        )
+
+
+def _origin(src: Path) -> str:
     # Push destinations may be public. Keep local source paths out of this record.
-    origin = hashlib.sha256(os.fsencode(src)).hexdigest()
+    return hashlib.sha256(os.fsencode(src)).hexdigest()
+
+
+def _plan_sources(
+    src: Path, dst: Path, include_yaml: bool, include_code: bool
+) -> tuple[list[_Copy], dict | None]:
+    """Track the last synchronized version of each cache-wide source file."""
+    if not (include_yaml or include_code):
+        return [], None
+    previous = _source_records(dst)
+    origin = _origin(src)
     updated = previous.copy()
     extras = []
     for folder, enabled in (("yaml", include_yaml), ("code", include_code)):
@@ -311,6 +331,93 @@ def _plan_sources(
             updated[relative] = {"origin": origin, "checksum": item.checksum}
 
     return extras, updated if updated != previous else None
+
+
+def _check_history(replica: LocalSnapshots, source: LocalSnapshots) -> str:
+    """Require a valid common snapshot and reject conflicting shared IDs."""
+    replica.check_layout()
+    source.check_layout()
+    replica.open()
+    source.open()
+    shared = set(replica._ids()).intersection(source._ids())
+    if not shared:
+        raise SyncError(
+            f"No shared snapshot for {replica.kind} {replica.name}"
+        )
+    for suffix in shared:
+        if get_file_hash(replica._manifest_path(suffix)) != get_file_hash(
+            source._manifest_path(suffix)
+        ):
+            raise SyncError(
+                f"Conflicting manifest for {replica.name} at {suffix}"
+            )
+    newest = max(shared)
+    replica.open(newest)
+    return newest
+
+
+def relocate_source(
+    cache: str | Path,
+    old_source: str | Path,
+    new_source: str | Path,
+    *,
+    dry_run: bool = False,
+) -> list[Path]:
+    """Rebind replicas from a moved root without transferring data or taking ownership."""
+    dst = _local_root(cache).resolve(strict=True)
+    old = _local_root(old_source).resolve()
+    src = _local_root(new_source).resolve(strict=True)
+    if old == src:
+        raise SyncError("Old and new source roots are identical")
+    if src.is_relative_to(dst) or dst.is_relative_to(src):
+        raise SyncError("Source and destination must be separate cache roots")
+
+    changes = {}
+    for replica in _sources(dst, None):
+        record = _upstream(replica)
+        if record is None or record["root"] != str(old):
+            continue
+        source = _store(src, replica.name, replica.kind)
+        if not source.root.is_dir():
+            raise SyncError(f"Missing relocated dataset: {source.root}")
+        upstream = _upstream(source)
+        if upstream and upstream["root"] == str(dst):
+            raise SyncError(
+                f"Relocation would create a cycle for {replica.name}"
+            )
+        shared = _check_history(replica, source)
+        changes[replica.root / _RECORD] = dict(record, root=str(src))
+        if dry_run:
+            print(
+                f"{replica.kind} {replica.name} (shared {shared}): {old} -> {src}"
+            )
+    if not changes:
+        raise SyncError(f"No replicas follow {old}")
+
+    records = _source_records(dst)
+    previous = _origin(old)
+    replacement = _origin(src)
+    updated = False
+    for entry in records.values():
+        if entry.get("origin") == previous:
+            entry["origin"] = replacement
+            updated = True
+    paths = list(changes)
+    if updated:
+        paths.append(dst / _SOURCE_FILES)
+    if dry_run:
+        for path in paths:
+            print(f"WRITE {path.relative_to(dst)}")
+        return paths
+
+    # Write the cache-wide record first. If interrupted, the same command
+    # can finish any remaining replicas still pointing at the old root.
+    if updated:
+        _write_source_records(dst, records)
+    for path, record in changes.items():
+        with staged_file(path) as staged:
+            staged.write_bytes(snapshot_json.dumps(record))
+    return paths
 
 
 def sync_local(
@@ -371,10 +478,7 @@ def sync_local(
         for item in extras:
             item.copy()
         if changes is not None:
-            with staged_file(dst / _SOURCE_FILES) as staged:
-                staged.write_text(
-                    json.dumps(changes, sort_keys=True), encoding="utf-8"
-                )
+            _write_source_records(dst, changes)
         for transfer in transfers:
             transfer.apply()
     return selected
@@ -405,6 +509,14 @@ def main() -> None:
         )
         if mode == "pull":
             cmd.add_argument("--independent", action="store_true")
+    move = commands.add_parser(
+        "relocate-source",
+        help="Follow a moved source after checking shared snapshot history.",
+    )
+    move.add_argument("cache")
+    move.add_argument("old_source")
+    move.add_argument("new_source")
+    move.add_argument("--dry-run", action="store_true")
     detach = commands.add_parser(
         "take-ownership",
         help="Stop following the source. Review downloaded code before enabling local updates.",
@@ -417,6 +529,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.mode == "take-ownership":
         take_ownership(args.cache, args.name, args.kind)
+    elif args.mode == "relocate-source":
+        relocate_source(
+            args.cache, args.old_source, args.new_source, dry_run=args.dry_run
+        )
     else:
         sync_local(**vars(args))
 

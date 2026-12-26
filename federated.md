@@ -48,6 +48,12 @@ hold both replicas and locally maintained datasets.
   making the copy available. For a direct pull use the configured source
   root instead of site and cache IDs. Keep credentials out of this file.
   Never publish it, copy it from upstream or remove it through `--delete`.
+- For a moved local cache, use `relocate-source CACHE OLD_SOURCE NEW_SOURCE`.
+  Validate all replicas following the old root before changing any record.
+  Require a shared snapshot for each dataset and identical manifests for
+  every common ID. Update matching YAML and code tracking while retaining
+  the last synchronized checksums. The old root can be offline.
+  Relocation preserves replica protection and never advances `latest`.
 - Check ownership by destination path in the shared write code and before
   loading source classes, cleaners or hooks. The registry alone cannot
   protect a cache opened by path. Allow reads and repeat pulls from the

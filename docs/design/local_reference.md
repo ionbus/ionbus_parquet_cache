@@ -173,6 +173,32 @@ files are copied and verified. Use `--verify` on pull or push to checksum
 all selected files on both sides, including apparently unchanged files.
 This detects same-size corruption that the fast check can miss.
 
+### Follow a moved source
+
+If a share moves or mounts under a new path, use `relocate-source` with
+the replica cache, the old source root recorded in `_upstream.json` and
+the new source root, in that order. The old root can be offline. For
+example, after moving the reference cache to `/mnt/market`, run
+
+```bash
+python -m ionbus_parquet_cache.local_sync relocate-source /tmp/ionbus-copy /tmp/ionbus-reference/market /mnt/market --dry-run
+python -m ionbus_parquet_cache.local_sync relocate-source /tmp/ionbus-copy /tmp/ionbus-reference/market /mnt/market
+python -m ionbus_parquet_cache.local_sync pull /mnt/market /tmp/ionbus-copy
+```
+
+Choose a trusted replacement source. For each replica following the old
+root, the command requires at least one shared snapshot ID and compares
+the manifests for every shared ID. Missing datasets, disjoint histories
+or differing manifests stop the move before any records change.
+
+Relocation updates the matching ownership records and the source identity
+for tracked YAML and code files. It leaves local edits, snapshots,
+`latest` and other sources alone. Each record is replaced atomically.
+If interrupted, rerun the same command to finish the remaining records
+before pulling. The subsequent pull fetches any newer data.
+
+### Take ownership
+
 To stop following a source, first review the downloaded configuration and
 code. Local updates can execute that code after takeover. The following
 command detaches the named dataset without modifying its snapshot.
