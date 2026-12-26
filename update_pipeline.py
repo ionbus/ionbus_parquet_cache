@@ -761,6 +761,7 @@ def execute_update(
         SnapshotPublishError: If publishing fails.
     """
     assert not dataset.is_gcs
+    dataset._check_write_layout()
     previous_metadata = dataset._metadata
     previous_suffix: str | None = (
         previous_metadata.suffix if previous_metadata is not None else None

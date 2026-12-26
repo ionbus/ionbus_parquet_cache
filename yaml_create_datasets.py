@@ -26,6 +26,7 @@ from ionbus_parquet_cache.exceptions import (
     SnapshotNotFoundError,
     ValidationError,
 )
+from ionbus_parquet_cache.layout_guard import check_legacy_cache
 from ionbus_parquet_cache.yaml_config import load_yaml_file
 
 # Fields that must not change between YAML config and stored metadata
@@ -254,6 +255,7 @@ def _run_create_from_yaml(
     if verbose:
         logger.info(f"Using cache directory: {cache_path}")
 
+    check_legacy_cache(cache_path)
     # Load configs from the YAML file
     configs = load_yaml_file(yaml_path, cache_path)
     if not configs:

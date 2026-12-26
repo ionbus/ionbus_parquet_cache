@@ -28,6 +28,10 @@ from ionbus_parquet_cache.cleanup_cache import (
 )
 from ionbus_parquet_cache.dated_dataset import SnapshotMetadata
 from ionbus_parquet_cache.exceptions import ConfigurationError, SyncError
+from ionbus_parquet_cache.layout_guard import (
+    check_legacy_blobs,
+    check_legacy_cache,
+)
 from ionbus_parquet_cache.snapshot import (
     dpd_metadata_suffix,
     extract_suffix_from_filename,
@@ -800,6 +804,8 @@ def _run_sync_push(
         logger.error(f"Error: Source not found: {source}")
         return 1
 
+    check_legacy_cache(source_path)
+    check_legacy_cache(dest_path)
     selected_snapshots = _collect_selected_local_snapshots(
         source_path=source_path,
         dataset_names=dataset_names,
@@ -1260,6 +1266,15 @@ def _run_sync_push_gcs(
 
     from ionbus_parquet_cache.gcs_utils import gcs_exists, gcs_size
 
+    source_blobs = gcs_find(source) if src_is_gcs else []
+    if src_is_gcs:
+        check_legacy_blobs(source, source_blobs)
+    else:
+        check_legacy_cache(Path(source))
+    if dst_is_gcs:
+        check_legacy_blobs(destination, gcs_find(destination))
+    else:
+        check_legacy_cache(Path(destination))
     files_skipped = 0
 
     # --- Phase 1: collect files that need copying ---
@@ -1268,7 +1283,7 @@ def _run_sync_push_gcs(
 
     if src_is_gcs:
         pairs = _collect_gcs_sync_blobs(
-            gcs_find(source),
+            source_blobs,
             source,
             dataset_names,
             ignore_dataset_names,
