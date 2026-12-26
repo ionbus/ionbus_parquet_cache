@@ -88,7 +88,10 @@ def test_s3_access_options(monkeypatch):
 @pytest.mark.skipif(
     not hasattr(fs, "S3FileSystem"), reason="PyArrow built without S3"
 )
-def test_native_s3_without_listing(object_server):
+def test_native_s3_without_listing(object_server, monkeypatch):
+    from ionbus_parquet_cache import CacheRegistry, DatasetType
+
+    monkeypatch.delenv("IBU_PARQUET_CACHE", raising=False)
     url, _, requests, errors = object_server
     client = fs.S3FileSystem(
         anonymous=True,
@@ -118,3 +121,79 @@ def test_native_s3_without_listing(object_server):
     assert store.open(FIRST).header["suffix"] == FIRST
     with pytest.raises(OSError, match="listing access"):
         store.open(ignore_latest=True)
+
+    registry = CacheRegistry()
+    registry.add_cache("site", "s3://market", filesystem=client)
+    assert (
+        registry.to_table("site:Daily_prices", snapshot=FIRST).num_rows == 1
+    )
+    errors["/market/calendar/latest"] = 403
+    calendar = registry.get_dataset(
+        "site:calendar", dataset_type=DatasetType.NON_DATED
+    )
+    assert calendar.to_table().num_rows == 1
+    with pytest.raises(PermissionError):
+        registry.get_dataset("site:calendar")
+
+
+def test_registry_s3(tmp_path, monkeypatch):
+    from ionbus_parquet_cache import CacheRegistry, DatasetType
+
+    monkeypatch.delenv("IBU_PARQUET_CACHE", raising=False)
+    build_reference_cache(tmp_path / "bucket")
+    filesystem = fs.SubTreeFileSystem(str(tmp_path), fs.LocalFileSystem())
+    registry = CacheRegistry()
+    registry.add_cache("site", "s3://bucket/market", filesystem=filesystem)
+    assert registry.get_dataset(NAME) is None
+    assert registry.discover_all_dpds() == {}
+    assert registry.discover_all_npds() == {}
+    assert registry.data_summary().empty
+    pointer = tmp_path / "bucket" / "market" / NAME / "latest"
+    pointer.write_text(FIRST)
+    prices = registry.get_dataset("site:Daily_prices")
+    assert (
+        prices.summary()["dataset_dir"] == "s3://bucket/market/Daily_prices"
+    )
+    assert not prices.is_gcs
+    pointer.write_text(LAST)
+    assert registry.get_dataset(NAME, cache_name="site") is prices
+    assert prices.is_update_available()
+    assert registry.read_data("site:Daily_prices").Close.tolist() == [100]
+    assert registry.refresh_all()
+    assert registry.to_table("site:Daily_prices").num_rows == 2
+    assert (
+        registry.read_data_pl("site:Daily_prices", snapshot=FIRST).height == 1
+    )
+    assert registry.get_latest_snapshot("site:Daily_prices") == LAST
+    assert (
+        registry.read_provenance("site:Daily_prices")["source"] == "example"
+    )
+    assert registry.get_dataset("site:Quotes").to_table().num_rows
+    calendar = registry.get_dataset(
+        "site:calendar", dataset_type=DatasetType.NON_DATED
+    )
+    assert calendar.summary()["snapshot_count"] is None
+    assert calendar.read_data().Exchange.tolist() == ["Example"]
+    for action in (
+        lambda: prices.update(None),
+        prices.clear_update_lock,
+        prices.create_source_from_metadata,
+        prices.create_cleaner_from_metadata,
+        lambda: calendar.import_snapshot(tmp_path),
+    ):
+        with pytest.raises(ValidationError, match="read-only"):
+            action()
+    registry.add_cache("site", "s3://bucket/market", filesystem=filesystem)
+    assert registry.get_dataset("site:Daily_prices") is prices
+    other = fs.SubTreeFileSystem(str(tmp_path), fs.LocalFileSystem())
+    registry.add_cache("site", "s3://bucket/market", filesystem=other)
+    assert registry.get_dataset("site:Daily_prices") is not prices
+    registry.add_cache("site", pointer.parent.parent)
+    assert registry.get_dataset(NAME) is not prices
+    assert registry.get_dataset(NAME).current_suffix == LAST
+    registry.add_cache("site", "s3://bucket/market", filesystem=filesystem)
+    assert registry.get_dataset(NAME) is None
+    assert (
+        registry.get_dataset("site:Daily_prices").cache_dir
+        == "s3://bucket/market"
+    )

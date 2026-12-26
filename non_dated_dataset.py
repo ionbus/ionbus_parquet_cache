@@ -34,7 +34,7 @@ from ionbus_parquet_cache.local_snapshots import (
 from ionbus_parquet_cache.parquet_dataset_base import (
     SNAPSHOT_INFO_PICKLE_PROTOCOL,
     ParquetDataset,
-    _LocalDataset,
+    _ManifestDataset,
 )
 from ionbus_parquet_cache.snapshot import (
     extract_suffix_from_filename,
@@ -75,8 +75,8 @@ class _LegacyNonDatedParquetDataset(ParquetDataset):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def npd_dir(self) -> Path | str:
-        """Return the NPD directory path (Path for local, str for GCS)."""
-        if self.is_gcs:
+        """Return the NPD directory path (Path for local, str for URLs)."""
+        if isinstance(self.cache_dir, str):
             return f"{self.cache_dir}/non-dated/{self.name}"
         return self.cache_dir / "non-dated" / self.name  # type: ignore[operator]
 
@@ -84,7 +84,7 @@ class _LegacyNonDatedParquetDataset(ParquetDataset):
     @property
     def meta_dir(self) -> Path | str:
         """Return the optional NPD snapshot-info sidecar directory."""
-        if self.is_gcs:
+        if isinstance(self.cache_dir, str):
             return f"{self.npd_dir}/_meta_data"
         return self.npd_dir / "_meta_data"  # type: ignore[operator]
 
@@ -92,7 +92,7 @@ class _LegacyNonDatedParquetDataset(ParquetDataset):
     @property
     def provenance_dir(self) -> Path | str:
         """Return the optional NPD provenance sidecar directory."""
-        if self.is_gcs:
+        if isinstance(self.cache_dir, str):
             return f"{self.npd_dir}/_provenance"
         return self.npd_dir / "_provenance"  # type: ignore[operator]
 
@@ -597,7 +597,7 @@ class _LegacyNonDatedParquetDataset(ParquetDataset):
         return result
 
 
-class NonDatedParquetDataset(_LocalDataset, _LegacyNonDatedParquetDataset):
+class NonDatedParquetDataset(_ManifestDataset, _LegacyNonDatedParquetDataset):
     """Import immutable files or Hive-partitioned directories."""
 
     @classmethod
@@ -747,6 +747,10 @@ class NonDatedParquetDataset(_LocalDataset, _LegacyNonDatedParquetDataset):
         result.update(
             npd_dir=str(self.npd_dir),
             is_directory_snapshot=self._is_directory_snapshot,
-            snapshot_count=sum(1 for _ in self._store._ids()),
+            snapshot_count=(
+                None
+                if self._remote is not None
+                else sum(1 for _ in self._store._ids())
+            ),
         )
         return result

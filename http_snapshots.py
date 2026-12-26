@@ -72,6 +72,23 @@ class _ManifestFiles(fs.FSSpecHandler):
     open_input_stream = open_input_file
 
 
+def _validate_http_cache(cache_url: str, get_client=None):
+    parts = urlsplit(cache_url)
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or any(c in cache_url for c in "\\?#\r\n\t")
+    ):
+        raise ValidationError(
+            "Expected an HTTP(S) cache URL without credentials, query or fragment"
+        )
+    if get_client is not None and parts.scheme != "https":
+        raise ValidationError("A custom client requires HTTPS")
+
+
 class HttpSnapshots(SnapshotReader):
     """Read one dataset under a cache URL, using an optional HTTPS session factory."""
 
@@ -79,20 +96,7 @@ class HttpSnapshots(SnapshotReader):
         self, cache_url: str, name: str, kind: str, *, get_client=None
     ):
         validate_dataset(name, kind)
-        parts = urlsplit(cache_url)
-        if (
-            parts.scheme not in ("http", "https")
-            or not parts.hostname
-            or parts.username is not None
-            or parts.query
-            or parts.fragment
-            or any(c in cache_url for c in "\\?#\r\n\t")
-        ):
-            raise ValidationError(
-                "Expected an HTTP(S) cache URL without credentials, query or fragment"
-            )
-        if get_client is not None and parts.scheme != "https":
-            raise ValidationError("A custom client requires HTTPS")
+        _validate_http_cache(cache_url, get_client)
         try:
             from fsspec.implementations.http import HTTPFileSystem
         except ImportError as exc:

@@ -124,3 +124,54 @@ def test_http_partition_pruning_and_escaped_name(web):
     )
     assert prices.Close.tolist() == [101]
     assert all("2024-01-02" not in path for path, _, _ in requests)
+
+
+def test_registry_http(web, monkeypatch):
+    from ionbus_parquet_cache import CacheRegistry
+
+    url, root, requests, errors = web
+    monkeypatch.setenv("IBU_PARQUET_CACHE", f"host|{url}")
+    registry = CacheRegistry()
+    assert registry.get_cache_path("host") == url
+    assert registry.get_dataset(NAME) is None
+    assert not requests
+    pointer = "/market/Daily_prices/latest"
+    errors[pointer] = 403
+    with pytest.raises(PermissionError):
+        registry.get_dataset("host:Daily_prices")
+    requests.clear()
+    assert registry.read_data(
+        "host:Daily_prices", snapshot=FIRST
+    ).Close.tolist() == [100]
+    assert all(not path.endswith("latest") for path, *_ in requests)
+    del errors[pointer]
+    (root / NAME / "latest").write_text("0000000")
+    with pytest.raises(SnapshotNotFoundError, match="Missing manifest"):
+        registry.get_dataset("host:Daily_prices")
+    (root / NAME / "latest").write_text("0T4DW01")
+    assert registry.get_latest_snapshot("host:Daily_prices") == "0T4DW01"
+    assert registry.get_dataset("host:missing") is None
+    assert registry.read_data("host:calendar").Exchange.tolist() == [
+        "Example"
+    ]
+    requests.clear()
+    assert registry.get_dataset("host:calendar").summary()["current_suffix"]
+    assert registry.get_dataset(NAME, cache_name="host").get_annotations()
+    assert not requests
+
+
+def test_registry_rejects_invalid_options():
+    from ionbus_parquet_cache import CacheRegistry
+
+    registry = CacheRegistry()
+    for url, options in [
+        ("https://user:secret@example.org", {}),
+        ("s3://bucket?secret=1", {}),
+        ("http://example.org", {"get_client": object()}),
+        ("https://example.org", {"anonymous": True}),
+        ("s3://bucket", {"get_client": object()}),
+        (".", {"anonymous": True}),
+    ]:
+        with pytest.raises(ValidationError):
+            registry.add_cache("invalid", url, **options)
+    assert registry.get_cache_path("invalid") is None

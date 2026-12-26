@@ -153,8 +153,31 @@ object when listing is unavailable. Supply a known ID with
 scan `prices.open(ignore_latest=True)` needs permission to list the
 dataset's `_meta_data/` prefix. It leaves the pointer unchanged.
 
-Both remote interfaces are read-only. Registry lookup and sync still
-require local paths.
+### Hosted caches in CacheRegistry
+
+Register a hosted root just like a local directory. Registration makes no
+network requests. Use an explicit alias or `cache_name=` to read it.
+
+```python
+from ionbus_parquet_cache import CacheRegistry, DatasetType
+
+registry = CacheRegistry()
+registry.add_cache("web", "https://example.org/market")
+registry.add_cache("archive", "s3://example-bucket/market")
+prices = registry.read_data("web:Daily_prices", columns=["Date", "Close"])
+older = registry.read_data("archive:Daily_prices", snapshot="0T4DW00")
+calendar = registry.get_dataset("archive:calendar", dataset_type=DatasetType.NON_DATED)
+```
+
+Pass `get_client=` for HTTPS or `filesystem=` or `anonymous=True` for S3
+to `add_cache` using the same options as the readers above. A lookup tries
+the dated path first. If a missing object returns 403, specify the type
+as shown for `calendar` to avoid probing the dated path.
+
+Hosted datasets are read-only. Normal reads stay pinned until `refresh()`
+or `registry.refresh_all()`. An explicit snapshot bypasses `latest` and
+leaves the pin unchanged. Discovery, summary across caches and sync
+remain local.
 
 ## Multiple caches and sites
 
@@ -167,7 +190,7 @@ Register local roots with `registry.add_cache(alias, path)`. You can also set
 `IBU_PARQUET_CACHE="local|/data/local,team|/data/team"` before creating a registry.
 An alias such
 as `site_a_market_data_cache` is a local choice. Use `alias:dataset` to
-select one cache. For unqualified names the registry checks caches in
+select one cache. For unqualified names the registry checks local caches in
 registration order, looking for a dated dataset first within each cache.
 An unavailable root raises an error. You can also pass `cache_name=` with
 an unqualified name.

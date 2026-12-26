@@ -25,11 +25,16 @@ from ionbus_parquet_cache.exceptions import (
     SnapshotNotFoundError,
     ValidationError,
 )
+from ionbus_parquet_cache.http_snapshots import (
+    HttpSnapshots,
+    _validate_http_cache,
+)
 from ionbus_parquet_cache.local_snapshots import _local_root, _store
 from ionbus_parquet_cache.non_dated_dataset import (
     NonDatedParquetDataset,
     _LegacyNonDatedParquetDataset,
 )
+from ionbus_parquet_cache.s3_snapshots import S3Snapshots, _cache_path
 from ionbus_parquet_cache.snapshot import (
     dpd_metadata_suffix,
     extract_suffix_from_filename,
@@ -317,13 +322,21 @@ class _LegacyCacheRegistry:
         self._dpd_cache[key] = dpd
         return dpd
 
+    def _dataset_for_read(
+        self, name, cache_name, snapshot, dataset_type=None
+    ):
+        return self.get_dataset(name, cache_name, dataset_type)
+
     def _require_dpd(
         self,
         name: str,
         cache_name: str | None = None,
+        snapshot: str | None = None,
     ) -> DatedParquetDataset:
         """Return a DPD or raise SnapshotNotFoundError."""
-        dataset = self.get_dataset(name, cache_name, DatasetType.DATED)
+        dataset = self._dataset_for_read(
+            name, cache_name, snapshot, DatasetType.DATED
+        )
         if dataset is None or not isinstance(
             dataset, _LegacyDatedParquetDataset
         ):
@@ -452,7 +465,9 @@ class _LegacyCacheRegistry:
             cache_name: Optional specific cache to search.
             snapshot: Optional snapshot suffix. If None, uses current.
         """
-        return self._require_dpd(name, cache_name).cache_history(snapshot)
+        return self._require_dpd(name, cache_name, snapshot).cache_history(
+            snapshot
+        )
 
     def read_provenance(
         self,
@@ -468,7 +483,7 @@ class _LegacyCacheRegistry:
             cache_name: Optional specific cache to search.
             snapshot: Optional snapshot suffix. If None, uses current.
         """
-        dataset = self.get_dataset(name, cache_name)
+        dataset = self._dataset_for_read(name, cache_name, snapshot)
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -510,7 +525,7 @@ class _LegacyCacheRegistry:
             SnapshotNotFoundError: If dataset not found.
             ValueError: If dates missing for DPD.
         """
-        dataset = self.get_dataset(name, cache_name)
+        dataset = self._dataset_for_read(name, cache_name, snapshot)
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -566,7 +581,7 @@ class _LegacyCacheRegistry:
             ValueError: If dates missing for DPD.
             ImportError: If polars not installed.
         """
-        dataset = self.get_dataset(name, cache_name)
+        dataset = self._dataset_for_read(name, cache_name, snapshot)
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -615,7 +630,7 @@ class _LegacyCacheRegistry:
         Raises:
             SnapshotNotFoundError: If dataset not found.
         """
-        dataset = self.get_dataset(name, cache_name)
+        dataset = self._dataset_for_read(name, cache_name, snapshot)
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -661,7 +676,7 @@ class _LegacyCacheRegistry:
         Raises:
             SnapshotNotFoundError: If dataset not found.
         """
-        dataset = self.get_dataset(name, cache_name)
+        dataset = self._dataset_for_read(name, cache_name, snapshot)
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -918,20 +933,76 @@ class _LegacyCacheRegistry:
 
 
 class CacheRegistry(_LegacyCacheRegistry):
-    """Local v2 lookup by name or cache alias, without pickle discovery."""
+    """Search local caches in order and read hosted caches by explicit alias."""
 
     _instance = None
 
-    def add_cache(self, name, path):
-        path = _local_root(path)
-        if self._caches.get(name) != path:
-            for cache in (self._dpd_cache, self._npd_cache):
-                for key in list(cache):
-                    if key[0] == name:
-                        del cache[key]
-        super().add_cache(name, path)
+    def __init__(self):
+        self._remotes = {}
+        self._non_dated_defaults = set()
+        super().__init__()
+
+    def add_cache(
+        self, name, path, *, get_client=None, filesystem=None, anonymous=False
+    ):
+        """Register a local path or a hosted URL without opening a connection."""
+        remote = None
+        if isinstance(path, str) and path.startswith(("http://", "https://")):
+            if filesystem is not None or anonymous:
+                raise ValidationError("S3 options require an S3 cache")
+            _validate_http_cache(path, get_client)
+            remote = (HttpSnapshots, {"get_client": get_client})
+        elif isinstance(path, str) and path.startswith("s3://"):
+            _cache_path(path)
+            if get_client is not None:
+                raise ValidationError("get_client requires HTTPS")
+            if filesystem is not None and anonymous:
+                raise ValidationError(
+                    "Configure anonymous access on the supplied filesystem"
+                )
+            remote = (
+                S3Snapshots,
+                {"filesystem": filesystem, "anonymous": anonymous},
+            )
+        else:
+            path = _local_root(path)
+            if get_client is not None or filesystem is not None or anonymous:
+                raise ValidationError("Remote options require a hosted cache")
+        if remote:
+            path = path.rstrip("/")
+        if self._caches.get(name) == path:
+            previous = self._remotes.get(name)
+            # Distinct clients can compare equal while using different credentials.
+            if remote is None or (
+                previous
+                and all(
+                    previous[1][key] is value
+                    for key, value in remote[1].items()
+                )
+            ):
+                return
+        for cache in (self._dpd_cache, self._npd_cache):
+            for key in list(cache):
+                if key[0] == name:
+                    del cache[key]
+                    self._non_dated_defaults.discard(key)
+        # The inherited search and discovery order contains local roots only.
+        if remote:
+            self._remotes[name] = remote
+            if name in self._cache_order:
+                self._cache_order.remove(name)
+        else:
+            self._remotes.pop(name, None)
+            if name not in self._cache_order:
+                self._cache_order.append(name)
+        self._caches[name] = path
 
     def get_dataset(self, name, cache_name=None, dataset_type=None):
+        return self._dataset_for_read(name, cache_name, None, dataset_type)
+
+    def _dataset_for_read(
+        self, name, cache_name, snapshot, dataset_type=None
+    ):
         if ":" in name:
             if cache_name is not None:
                 raise ValidationError(
@@ -946,7 +1017,62 @@ class CacheRegistry(_LegacyCacheRegistry):
                 raise ValidationError(
                     "Unknown cache alias or malformed reference"
                 )
-        return super().get_dataset(name, cache_name, dataset_type)
+        if cache_name not in self._remotes:
+            return super().get_dataset(name, cache_name, dataset_type)
+
+        url = self._caches[cache_name]
+        factory, options = self._remotes[cache_name]
+        key = (cache_name, name)
+        candidates = (
+            (
+                DatasetType.DATED,
+                "dated",
+                self._dpd_cache,
+                DatedParquetDataset,
+            ),
+            (
+                DatasetType.NON_DATED,
+                "non-dated",
+                self._npd_cache,
+                NonDatedParquetDataset,
+            ),
+        )
+        # A typed non-dated lookup alone must not override dated-first search.
+        if dataset_type is None and key in self._non_dated_defaults:
+            return self._npd_cache[key]
+        for dtype, kind, cache, cls in candidates:
+            if dataset_type not in (None, dtype):
+                continue
+            if key in cache:
+                if (
+                    dataset_type is None
+                    and dtype is DatasetType.NON_DATED
+                    and snapshot is None
+                ):
+                    self._non_dated_defaults.add(key)
+                return cache[key]
+            reader = factory(url, name, kind, **options)
+            if snapshot is None:
+                try:
+                    suffix = reader.latest()
+                except SnapshotNotFoundError:
+                    continue
+                # A published pointer with no matching manifest is an error.
+                manifest = reader.open(suffix)
+            else:
+                try:
+                    manifest = reader.open(snapshot)
+                except SnapshotNotFoundError:
+                    continue
+            dataset = cls._from_remote(url, reader, manifest)
+            if snapshot is None:
+                cache[key] = dataset
+                if dtype is DatasetType.DATED:
+                    self._non_dated_defaults.discard(key)
+                elif dataset_type is None:
+                    self._non_dated_defaults.add(key)
+            return dataset
+        return None
 
     @staticmethod
     def _require_root(cache_name, root):

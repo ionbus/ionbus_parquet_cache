@@ -47,7 +47,7 @@ from ionbus_parquet_cache.parquet_dataset_base import (
     LEGACY_PICKLE_ERROR,
     ParquetDataset,
     _config,
-    _LocalDataset,
+    _ManifestDataset,
 )
 from ionbus_parquet_cache.partition import (
     DATE_PARTITION_GRANULARITIES,
@@ -393,22 +393,22 @@ class _LegacyDatedParquetDataset(ParquetDataset):
 
     @property
     def dataset_dir(self) -> Path | str:
-        """Return the dataset directory path (Path for local, str for GCS)."""
-        if self.is_gcs:
+        """Return the dataset directory path (Path for local, str for URLs)."""
+        if isinstance(self.cache_dir, str):
             return f"{self.cache_dir}/{self.name}"
         return self.cache_dir / self.name  # type: ignore[operator]
 
     @property
     def meta_dir(self) -> Path | str:
-        """Return the metadata directory path (Path for local, str for GCS)."""
-        if self.is_gcs:
+        """Return the metadata directory path (Path for local, str for URLs)."""
+        if isinstance(self.cache_dir, str):
             return f"{self.cache_dir}/{self.name}/_meta_data"
         return self.dataset_dir / "_meta_data"  # type: ignore[union-attr]
 
     @property
     def provenance_dir(self) -> Path | str:
         """Return the provenance sidecar directory path."""
-        if self.is_gcs:
+        if isinstance(self.cache_dir, str):
             return f"{self.cache_dir}/{self.name}/_provenance"
         return self.dataset_dir / "_provenance"  # type: ignore[union-attr]
 
@@ -1693,7 +1693,7 @@ def _metadata_from_manifest(manifest: Manifest) -> BaseSnapshotMetadata:
     )
 
 
-class DatedParquetDataset(_LocalDataset, _LegacyDatedParquetDataset):
+class DatedParquetDataset(_ManifestDataset, _LegacyDatedParquetDataset):
     """Use the existing chunk planner and merge rules with v2 publication."""
 
     date_col: str = "Date"
@@ -1712,6 +1712,27 @@ class DatedParquetDataset(_LocalDataset, _LegacyDatedParquetDataset):
         return dpd_from_metadata_config(
             cache_dir, name, settings, dataset_cls=cls
         )
+
+    @staticmethod
+    def _reader_settings(manifest):
+        header = manifest.header
+        return {
+            key: header[key]
+            for key in (
+                "date_col",
+                "date_partition",
+                "instrument_column",
+                "num_instrument_buckets",
+                "description",
+            )
+            if key in header
+        } | {
+            "partition_columns": [
+                col
+                for col in header["partition_columns"]
+                if col != INSTRUMENT_BUCKET_COL
+            ]
+        }
 
     def _pin(self, manifest: Manifest) -> None:
         h = manifest.header

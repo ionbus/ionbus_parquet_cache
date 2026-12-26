@@ -35,7 +35,7 @@ from ionbus_parquet_cache.local_snapshots import (
 )
 from ionbus_parquet_cache.snapshot_history import SnapshotProvenanceRef
 from ionbus_parquet_cache.snapshot_manifest import Manifest
-from ionbus_parquet_cache.snapshot_reader import to_pandas
+from ionbus_parquet_cache.snapshot_reader import SnapshotReader, to_pandas
 
 LEGACY_PICKLE_ERROR = (
     "Version 2 cannot read 1.x pickles. Use convert-cache on a "
@@ -48,9 +48,9 @@ SNAPSHOT_INFO_KEYS = frozenset(
 
 
 def _parse_cache_dir(v: Any) -> str | Path:
-    """Accept GCS strings as-is; coerce everything else to Path."""
+    """Preserve storage URLs and normalize local paths."""
     s = str(v)
-    if s.startswith("gs://"):
+    if s.startswith(("gs://", "http://", "https://", "s3://")):
         return s.rstrip("/")
     return Path(v)
 
@@ -79,7 +79,9 @@ class ParquetDataset(PDYaml, ABC):
     @property
     def is_gcs(self) -> bool:
         """True when this dataset is backed by GCS storage."""
-        return isinstance(self.cache_dir, str)
+        return isinstance(self.cache_dir, str) and self.cache_dir.startswith(
+            "gs://"
+        )
 
     # Private attributes for cached state (not serialized)
     _schema: pa.Schema | None = PrivateAttr(default=None)
@@ -144,7 +146,7 @@ class ParquetDataset(PDYaml, ABC):
     @property
     def _snapshot_root_dir(self) -> Path | str:
         """Return the dataset root used for snapshot sidecars."""
-        if self.is_gcs:
+        if isinstance(self.cache_dir, str):
             return f"{self.cache_dir}/{self.name}"
         return self.cache_dir / self.name  # type: ignore[operator]
 
@@ -737,14 +739,42 @@ def _config(header: dict) -> dict:
     return config
 
 
-class _LocalDataset(ParquetDataset):
+class _ManifestDataset(ParquetDataset):
     """Pin a validated manifest until the next explicit refresh."""
 
+    _remote: SnapshotReader | None = PrivateAttr(default=None)
     _manifest: Manifest | None = PrivateAttr(default=None)
 
     def model_post_init(self, context: Any, /) -> None:
+        # Forward through the mixin so dated models initialize their partitions.
         super().model_post_init(context)
-        _store(self.cache_dir, self.name, self._kind)
+
+    def __init__(self, *, _reader=None, **data):
+        super().__init__(**data)
+        if isinstance(_reader, SnapshotReader):
+            self._remote = _reader
+        else:
+            _store(self.cache_dir, self.name, self._kind)
+
+    @classmethod
+    def _from_remote(cls, url, reader, manifest):
+        # Only reader settings are needed. Never apply remote writer options.
+        dataset = cls(
+            cache_dir=url,
+            name=reader.name,
+            _reader=reader,
+            **cls._reader_settings(manifest),
+        )
+        dataset._pin(manifest)
+        return dataset
+
+    @staticmethod
+    def _reader_settings(manifest):
+        return {}
+
+    @property
+    def _reader(self) -> SnapshotReader:
+        return self._remote if self._remote is not None else self._store
 
     @property
     def _kind(self) -> str:
@@ -752,10 +782,12 @@ class _LocalDataset(ParquetDataset):
 
     @property
     def _store(self) -> LocalSnapshots:
+        if self._remote is not None:
+            raise ValidationError("Remote datasets are read-only")
         return _store(self.cache_dir, self.name, self._kind)
 
     def _discover_current_suffix(self) -> str:
-        return self._store.latest()
+        return self._reader.latest()
 
     def _pin(self, manifest: Manifest) -> None:
         self.invalidate_read_cache()
@@ -773,7 +805,7 @@ class _LocalDataset(ParquetDataset):
             self.current_suffix,
         ):
             return self._manifest
-        manifest = self._store.open(
+        manifest = self._reader.open(
             snapshot if snapshot is not None else self.current_suffix
         )
         if snapshot is None:
@@ -781,28 +813,32 @@ class _LocalDataset(ParquetDataset):
         return manifest
 
     def refresh(self) -> bool:
-        suffix = self._store.latest()
+        suffix = self._reader.latest()
         if suffix == self.current_suffix:
             return False
-        self._pin(self._store.open(suffix))
+        self._pin(self._reader.open(suffix))
         return True
 
     def _load_schema(self) -> pa.Schema | None:
-        if self.current_suffix is None and not self._store.root.exists():
+        if (
+            self._remote is None
+            and self.current_suffix is None
+            and not self._store.root.exists()
+        ):
             return None
         return self._selected().schema
 
     def _build_dataset(self) -> pds.Dataset:
-        return self._store.dataset(self._selected())
+        return self._reader.dataset(self._selected())
 
     def _build_dataset_for_snapshot(self, suffix: str) -> pds.Dataset:
-        return self._store.dataset(self._selected(suffix))
+        return self._reader.dataset(self._selected(suffix))
 
     def _load_snapshot_info(self, snapshot: str | None = None) -> dict:
         return _config(self._selected(snapshot).header)
 
     def read_provenance(self, snapshot: str | None = None) -> dict:
-        return self._store.read_provenance(self._selected(snapshot))
+        return self._reader.read_provenance(self._selected(snapshot))
 
     def _before_write(self) -> None:
         suffix = self._store.current_for_write()
