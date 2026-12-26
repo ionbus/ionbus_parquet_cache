@@ -1,6 +1,7 @@
 """Shared fixtures for local snapshots and remote storage tests."""
 
 import gzip
+import json
 import pickle
 import re
 import threading
@@ -65,6 +66,12 @@ def object_server(tmp_path):
 
         def do_GET(self):
             path = unquote(self.path.split("?", 1)[0])
+            # GCS JSON API object metadata and ranged media downloads.
+            gcs = re.fullmatch(
+                r"(?:/download)?/storage/v1/b/test_bucket/o/(.+)", path
+            )
+            if gcs:
+                path = "/" + gcs[1]
             requested = self.headers.get("Range")
             requests.append(
                 (path, requested, self.headers.get("Cache-Control"))
@@ -82,11 +89,25 @@ def object_server(tmp_path):
                 self.send_error(403 if file.is_dir() else 404)
                 return
             data = file.read_bytes()
+            if (
+                gcs
+                and "alt=media" not in self.path
+                and not self.path.startswith("/download/")
+            ):
+                data = json.dumps(
+                    dict(
+                        bucket="test_bucket",
+                        name=gcs[1],
+                        size=str(len(data)),
+                        generation="1",
+                    )
+                ).encode()
             if requested and path not in errors:
                 start, end = map(
                     int,
                     re.fullmatch(r"bytes=(\d+)-(\d+)", requested).groups(),
                 )
+                end = min(end, len(data) - 1)
                 self.send_response(206)
                 self.send_header(
                     "Content-Range", f"bytes {start}-{end}/{len(data)}"

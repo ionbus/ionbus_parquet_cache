@@ -9,18 +9,22 @@ from pathlib import Path
 from ionbus_parquet_cache.exceptions import SnapshotNotFoundError, SyncError
 from ionbus_parquet_cache.http_snapshots import HttpSnapshots
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots, _store
-from ionbus_parquet_cache.s3_snapshots import S3Snapshots
+from ionbus_parquet_cache.object_snapshots import (
+    OBJECT_PREFIXES,
+    ObjectSnapshots,
+    object_reader,
+)
 
 
 def hosted(source) -> bool:
     return isinstance(source, str) and source.startswith(
-        ("http://", "https://", "s3://")
+        ("http://", "https://", *OBJECT_PREFIXES)
     )
 
 
 @dataclass
 class RemoteSource:
-    reader: HttpSnapshots | S3Snapshots
+    reader: HttpSnapshots | ObjectSnapshots
     staged: LocalSnapshots
 
     def manifest(self, suffix: str) -> Path:
@@ -52,8 +56,8 @@ def prepare_remote(
     anonymous,
 ):
     """Probe only the requested pointer or ID. Never interpret denial as absence."""
-    if source.startswith("s3://"):
-        factory = S3Snapshots
+    if source.startswith(OBJECT_PREFIXES):
+        factory = object_reader(source)
         options = dict(filesystem=filesystem, anonymous=anonymous)
     else:
         factory = HttpSnapshots

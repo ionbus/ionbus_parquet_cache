@@ -20,8 +20,12 @@ from ionbus_parquet_cache.http_snapshots import (
     _HttpObjects,
     _validate_http_cache,
 )
+from ionbus_parquet_cache.object_snapshots import (
+    OBJECT_PREFIXES,
+    cache_path,
+    object_filesystem,
+)
 from ionbus_parquet_cache.remote_sync import hosted
-from ionbus_parquet_cache.s3_snapshots import _cache_path, _s3_filesystem
 from ionbus_parquet_cache.site_catalog import _TABLES, read_catalog
 from ionbus_parquet_cache.snapshot_manifest import relative_path
 
@@ -31,8 +35,8 @@ _TABLE_NAMES = ("sites", "caches", "datasets")
 
 def _location(value):
     value = str(value)
-    if value.startswith("s3://"):
-        _cache_path(value)
+    if value.startswith(OBJECT_PREFIXES):
+        cache_path(value)
     elif hosted(value):
         _validate_http_cache(value)
     elif "://" in value:
@@ -115,24 +119,26 @@ def _fetch(source, limit, get_client, filesystem, anonymous):
     if get_client is not None and not source.startswith("https://"):
         raise ValidationError("get_client requires HTTPS")
     if (filesystem is not None or anonymous) and not source.startswith(
-        "s3://"
+        OBJECT_PREFIXES
     ):
-        raise ValidationError("S3 options require an S3 catalog")
+        raise ValidationError(
+            "Cloud filesystem options require an S3 or GCS catalog"
+        )
     if not hosted(source):
         return read_catalog(Path(source), max_bytes=limit)
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "catalog.duckdb"
         with path.open("xb") as output:
-            if source.startswith("s3://"):
-                fs = _s3_filesystem(filesystem, anonymous)
-                with fs.open_input_file(_cache_path(source)) as stream:
+            if source.startswith(OBJECT_PREFIXES):
+                fs = object_filesystem(source, filesystem, anonymous)
+                with fs.open_input_file(cache_path(source)) as stream:
                     size = stream.size()
                     if size > limit:
                         raise ValidationError("Catalog exceeds size limit")
                     # A single read avoids assembling ranges from different exports.
                     data = stream.read(size)
                     if len(data) != size:
-                        raise ValidationError("Incomplete S3 catalog")
+                        raise ValidationError("Incomplete cloud catalog")
                     output.write(data)
             else:
                 _HttpObjects(source, get_client).download_catalog(

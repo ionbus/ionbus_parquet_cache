@@ -857,7 +857,7 @@ import pattern in [gcs_utils.py](gcs_utils.py) for all remote backends.
 | Backend | Proposed installation and loading |
 | --- | --- |
 | Local files and offline catalog search | Base installation only. |
-| GCS | Keep the existing optional `gcsfs` install and import it on first use. |
+| GCS | Use PyArrow’s native `GcsFileSystem` for reads, catalog refresh and pulls. Keep `gcsfs` optional for legacy tooling. |
 | HTTP and HTTPS | Declare `fsspec` and `aiohttp` explicitly in the combined extra so both package managers see them. |
 | S3 | Use the existing PyArrow installation when it exposes `S3FileSystem`. No required `boto3` or `s3fs`. If [S3 support was disabled at build time](https://arrow.apache.org/docs/developers/python/building.html), explain how to select an S3-enabled build on first use. |
 
@@ -885,7 +885,7 @@ extras = ["all"]
 already depends on the HTTP libraries. Most additional dependencies beyond
 HTTP support come from Google authentication and storage. Check the generated
 Conda recipe and test both base and full installs in clean environments.
-Verify S3 availability in both distributions and check which GCS client
+Verify native S3 and GCS availability in both distributions and check which GCS client
 versions resolve on Python 3.9 and 3.10 before promising full support there.
 
 Registering a site or searching a downloaded catalog must work without

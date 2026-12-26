@@ -29,6 +29,7 @@ from ionbus_parquet_cache.local_snapshots import (
     _store,
     staged_file,
 )
+from ionbus_parquet_cache.object_snapshots import OBJECT_PREFIXES
 from ionbus_parquet_cache.remote_sync import (
     RemoteSource,
     hosted,
@@ -400,11 +401,11 @@ def _pull_remote(
         raise SyncError(
             "Hosted pulls require --dataset or a YAML dataset mapping"
         )
-    if source.startswith("s3://"):
+    if source.startswith(OBJECT_PREFIXES):
         if get_client is not None:
             raise SyncError("get_client requires HTTPS")
     elif filesystem is not None or anonymous:
-        raise SyncError("S3 options require an S3 cache")
+        raise SyncError("Cloud filesystem options require an S3 or GCS cache")
     mapping = datasets if isinstance(datasets, dict) else {}
     problems = []
     transfers = []
@@ -471,7 +472,7 @@ def sync_local(
 
     Hosted sources require named datasets. Pull only snapshot references,
     without the separate code and YAML directories. Use get_client for HTTPS
-    or filesystem/anonymous for S3. Dry runs leave the destination untouched.
+    or filesystem/anonymous for S3 or GCS. Dry runs leave the destination untouched.
     """
     dst = _local_root(destination).resolve()
     if dst.exists() and not dst.is_dir():
@@ -666,7 +667,7 @@ def main(argv=None) -> None:
             cmd.add_argument(
                 "--anonymous",
                 action="store_true",
-                help="Read a public S3 bucket without credentials",
+                help="Read a public S3 or GCS bucket without credentials",
             )
         group = cmd.add_mutually_exclusive_group()
         group.add_argument("--snapshot", dest="snapshots", nargs="+")

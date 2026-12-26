@@ -9,6 +9,7 @@ import duckdb
 
 from ionbus_parquet_cache.exceptions import ParquetCacheError
 from ionbus_parquet_cache.federated_catalog import FederatedCatalog
+from ionbus_parquet_cache.object_snapshots import OBJECT_PREFIXES
 
 
 def main(argv=None):
@@ -28,7 +29,9 @@ def main(argv=None):
         "--all", action="store_true", help="Refresh previously imported sites"
     )
     refresh.add_argument(
-        "--anonymous", action="store_true", help="Use anonymous S3 access"
+        "--anonymous",
+        action="store_true",
+        help="Use anonymous S3 or GCS access",
     )
     refresh.add_argument(
         "--relocate",
@@ -76,7 +79,7 @@ def main(argv=None):
                         source,
                         relocate=args.relocate,
                         anonymous=args.anonymous
-                        and source.startswith("s3://"),
+                        and source.startswith(OBJECT_PREFIXES),
                     )
                     print(f"Refreshed {site}")
                 except errors as exc:

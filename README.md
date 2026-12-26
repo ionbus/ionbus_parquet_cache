@@ -8,7 +8,7 @@ between local caches. Readers can keep using their selected snapshot while
 a writer publishes the next one.
 
 **The `ionbus-cache` commands in this guide require the development build
-after RC1.** This build adds HTTP and S3 reads and pulls. The published
+after RC1.** This build adds HTTP, S3 and GCS reads and pulls. The published
 [RC1 guide](https://github.com/ionbus/ionbus_parquet_cache/blob/2.0.0.0rc1/README.md)
 covers the separate commands and local storage available in RC1.
 
@@ -154,6 +154,25 @@ object when listing is unavailable. Supply a known ID with
 scan `prices.open(ignore_latest=True)` needs permission to list the
 dataset's `_meta_data/` prefix. It leaves the pointer unchanged.
 
+### Google Cloud Storage
+
+Use a PyArrow build with `pyarrow.fs.GcsFileSystem`. The reader uses
+Google Application Default Credentials. Pass `anonymous=True` for a
+public bucket or `filesystem=` for a configured PyArrow filesystem.
+No separate `gcsfs` installation is needed for these reads or pulls.
+
+```python
+from ionbus_parquet_cache.gcs_snapshots import GCSSnapshots
+
+prices = GCSSnapshots("gs://example-bucket/market", "Daily_prices", "dated")
+frame = prices.read_data(prices.open())
+```
+
+Reading the current snapshot or a known ID requires only object access.
+Use `prices.open(ignore_latest=True)` to scan manifests with listing
+permission if the pointer is missing or damaged. This leaves the remote
+pointer unchanged. GCS has been tested against a simulated bucket only.
+
 ### Hosted caches in CacheRegistry
 
 Register a hosted root just like a local directory. Registration makes no
@@ -171,7 +190,7 @@ calendar = registry.get_dataset("archive:calendar", dataset_type=DatasetType.NON
 ```
 
 Pass `get_client=` for HTTPS or `filesystem=` or `anonymous=True` for S3
-to `add_cache` using the same options as the readers above. A lookup tries
+or GCS to `add_cache` using the same options as the readers above. A lookup tries
 the dated path first. If a missing object returns 403, specify the type
 as shown for `calendar` to avoid probing the dated path.
 
@@ -184,6 +203,7 @@ leaves the pin unchanged. Discovery and summary across caches remain local.
 ```bash
 ionbus-cache sync pull https://example.org/market /data/copy --dataset Daily_prices --dry-run
 ionbus-cache sync pull https://example.org/market /data/copy --dataset Daily_prices
+ionbus-cache sync pull gs://example-bucket/market /data/copy --dataset Daily_prices
 ionbus-cache sync pull s3://example-bucket/market /data/copy --dataset calendar --kind non-dated
 ```
 
@@ -195,7 +215,7 @@ within the selection and keeps older local snapshots. It skips unselected
 upstream manifests, so it cannot warn about local corrections in those
 snapshots. Keep independent edits in a separate dataset.
 
-S3 also supports `--all-snapshots` with listing permission and
+S3 and GCS support `--all-snapshots` with listing permission and
 `--anonymous` for public buckets. For a custom endpoint, pass a configured
 `filesystem=` to `ionbus_parquet_cache.local_sync.sync_local` in Python.
 HTTPS accepts `get_client=` there too.
@@ -223,7 +243,7 @@ See [publish a site catalog](docs/design/local_reference.md#publish-a-site-catal
 
 Set `IBU_PARQUET_CATALOG` to the local DuckDB file that combines your
 sites. Keep `IBU_PARQUET_CACHE` for ordinary cache search paths. Import a
-trusted catalog by local path, HTTP(S) URL or S3 URI.
+trusted catalog by local path, HTTP(S) URL, S3 URI or GCS URI.
 
 ```bash
 export IBU_PARQUET_CATALOG="$HOME/.ionbus/catalog.duckdb"
@@ -304,7 +324,7 @@ The catalog remembers this choice across sessions while the site and its
 advertised cache address stay unchanged. Reapprove a custom root after
 relocation or a change to the listing.
 For hosted roots under the site directory, `registry.catalog.refresh(url, ...)`
-accepts `get_client=` for HTTPS and `filesystem=` or `anonymous=True` for S3.
+accepts `get_client=` for HTTPS and `filesystem=` or `anonymous=True` for S3 or GCS.
 These settings stay in memory. Pass them directly to `register` when
 reopening offline, using an explicit root, or accessing a private cache
 from a public listing. Repeat manual registration after a listing change.

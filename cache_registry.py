@@ -39,7 +39,11 @@ from ionbus_parquet_cache.non_dated_dataset import (
     NonDatedParquetDataset,
     _LegacyNonDatedParquetDataset,
 )
-from ionbus_parquet_cache.s3_snapshots import S3Snapshots, _cache_path
+from ionbus_parquet_cache.object_snapshots import (
+    OBJECT_PREFIXES,
+    cache_path,
+    object_reader,
+)
 from ionbus_parquet_cache.snapshot import (
     dpd_metadata_suffix,
     extract_suffix_from_filename,
@@ -1059,11 +1063,13 @@ class CacheRegistry(_LegacyCacheRegistry):
         remote = None
         if isinstance(path, str) and path.startswith(("http://", "https://")):
             if filesystem is not None or anonymous:
-                raise ValidationError("S3 options require an S3 cache")
+                raise ValidationError(
+                    "Cloud filesystem options require an S3 or GCS cache"
+                )
             _validate_http_cache(path, get_client)
             remote = (HttpSnapshots, {"get_client": get_client})
-        elif isinstance(path, str) and path.startswith("s3://"):
-            _cache_path(path)
+        elif isinstance(path, str) and path.startswith(OBJECT_PREFIXES):
+            cache_path(path)
             if get_client is not None:
                 raise ValidationError("get_client requires HTTPS")
             if filesystem is not None and anonymous:
@@ -1071,7 +1077,7 @@ class CacheRegistry(_LegacyCacheRegistry):
                     "Configure anonymous access on the supplied filesystem"
                 )
             remote = (
-                S3Snapshots,
+                object_reader(path),
                 {"filesystem": filesystem, "anonymous": anonymous},
             )
         else:
