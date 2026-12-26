@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gzip
 import os
+import pickle
 import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -31,6 +34,37 @@ from ionbus_parquet_cache.snapshot_manifest import (
     local_path,
     normalize_date,
 )
+
+
+def _read_metadata(path: Path) -> SnapshotMetadata:
+    """Preserve pandas compatibility with metadata from older releases."""
+    metadata = pd.read_pickle(path)
+    if isinstance(metadata, SnapshotMetadata):
+        metadata._normalize_legacy_state()
+    return metadata
+
+
+class _TrustedSidecars:
+    """Only conversion instances can deserialize local 1.x sidecars."""
+
+    def _read_legacy_pickle(self, path: Path):
+        root = Path(self.cache_dir)
+        if not isinstance(path, Path) or not path.resolve().is_relative_to(
+            root.resolve()
+        ):
+            raise ValidationError(
+                f"Expected a local sidecar inside {root}: {path}"
+            )
+        with gzip.open(path, "rb") as stream:
+            return pickle.load(stream)
+
+
+class _DatedSource(_TrustedSidecars, _LegacyDatedParquetDataset):
+    pass
+
+
+class _NonDatedSource(_TrustedSidecars, _LegacyNonDatedParquetDataset):
+    pass
 
 
 def _date_schema(schema: pa.Schema, column: str) -> pa.Schema:
@@ -73,7 +107,7 @@ def _convert_file(source: Path, target: Path, column: str) -> int:
 def _dated_metadata(root: Path, dest: Path, name: str, suffix: str):
     """Normalize a legacy inventory without reading the data it references."""
     meta_path = local_path(root, f"{name}/_meta_data/{name}_{suffix}.pkl.gz")
-    meta = SnapshotMetadata.from_pickle(meta_path)
+    meta = _read_metadata(meta_path)
     if not isinstance(meta, SnapshotMetadata) or (meta.name, meta.suffix) != (
         name,
         suffix,
@@ -103,7 +137,7 @@ def _dated_metadata(root: Path, dest: Path, name: str, suffix: str):
 
 
 def _convert_dated(root: Path, dest: Path, name: str, ids: list[str]) -> None:
-    legacy = _LegacyDatedParquetDataset(cache_dir=root, name=name)
+    legacy = _DatedSource(cache_dir=root, name=name)
     copied = {}
     for suffix in ids:
         dataset, provenance, metadata = _dated_metadata(
@@ -155,7 +189,7 @@ def _convert_dated(root: Path, dest: Path, name: str, ids: list[str]) -> None:
 def _convert_non_dated(
     root: Path, dest: Path, name: str, snapshots: dict
 ) -> None:
-    legacy = _LegacyNonDatedParquetDataset(cache_dir=root, name=name)
+    legacy = _NonDatedSource(cache_dir=root, name=name)
     dataset = NonDatedParquetDataset(cache_dir=dest, name=name)
     for suffix, path in snapshots.items():
         sidecar = legacy._load_info_sidecar_payload(suffix)
@@ -254,8 +288,8 @@ def _preflight(
     # snapshot and fail the entire preflight before any files are copied.
     problems = []
     for kind, groups, cls in (
-        ("dated", dated, _LegacyDatedParquetDataset),
-        ("non-dated", non_dated, _LegacyNonDatedParquetDataset),
+        ("dated", dated, _DatedSource),
+        ("non-dated", non_dated, _NonDatedSource),
     ):
         for name, snapshots in groups.items():
             legacy = cls(cache_dir=root, name=name)

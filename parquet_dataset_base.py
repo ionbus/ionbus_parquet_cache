@@ -33,6 +33,10 @@ from ionbus_parquet_cache.local_snapshots import LocalSnapshots, _store
 from ionbus_parquet_cache.snapshot_history import SnapshotProvenanceRef
 from ionbus_parquet_cache.snapshot_manifest import Manifest
 
+LEGACY_PICKLE_ERROR = (
+    "Version 2 cannot read 1.x pickles. Use convert-cache on a "
+    "trusted local cache and open the converted directory."
+)
 SNAPSHOT_INFO_PICKLE_PROTOCOL = 4
 SNAPSHOT_INFO_KEYS = frozenset(
     {"notes", "annotations", "column_descriptions"}
@@ -391,6 +395,10 @@ class ParquetDataset(PDYaml, ABC):
         """
         return self._read_provenance(self._load_provenance_ref(snapshot))
 
+    def _read_legacy_pickle(self, path: Any) -> Any:
+        """Only the converter supplies a reader for legacy sidecars."""
+        raise ValidationError(LEGACY_PICKLE_ERROR)
+
     def _read_provenance(
         self, provenance: SnapshotProvenanceRef | None
     ) -> dict[str, Any]:
@@ -413,8 +421,7 @@ class ParquetDataset(PDYaml, ABC):
                     f"Provenance sidecar not found: {sidecar_url}"
                 )
             with gcs_open(sidecar_url) as f:
-                with gzip.open(f, "rb") as gz:
-                    payload = pickle.load(gz)
+                payload = self._read_legacy_pickle(f)
         else:
             sidecar_path = self._snapshot_root_dir / provenance.path  # type: ignore[operator]
             if not sidecar_path.exists():
@@ -425,8 +432,7 @@ class ParquetDataset(PDYaml, ABC):
                 raise ValidationError(
                     f"Provenance checksum mismatch for {sidecar_path}"
                 )
-            with gzip.open(sidecar_path, "rb") as f:
-                payload = pickle.load(f)
+            payload = self._read_legacy_pickle(sidecar_path)
 
         if not isinstance(payload, dict):
             raise ValidationError(

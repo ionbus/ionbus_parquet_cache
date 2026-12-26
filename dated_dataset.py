@@ -8,9 +8,7 @@ Each published snapshot has a Parquet manifest and an optional JSON sidecar.
 from __future__ import annotations
 
 import datetime as dt
-import gzip
 import os
-import pickle
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
@@ -47,6 +45,7 @@ from ionbus_parquet_cache.local_snapshots import (
     to_pandas,
 )
 from ionbus_parquet_cache.parquet_dataset_base import (
+    LEGACY_PICKLE_ERROR,
     ParquetDataset,
     _config,
     _LocalDataset,
@@ -279,15 +278,8 @@ class SnapshotMetadata(BaseSnapshotMetadata):
 
     @classmethod
     def from_pickle(cls, path: Any) -> "SnapshotMetadata":
-        """Load from pickle file."""
-        if isinstance(path, (str, Path)):
-            metadata = pd.read_pickle(path)
-        else:
-            with gzip.open(path, "rb") as gz:
-                metadata = pickle.load(gz)
-        if isinstance(metadata, cls):
-            metadata._normalize_legacy_state()
-        return metadata
+        """Reject legacy reads outside trusted conversion."""
+        raise ValidationError(LEGACY_PICKLE_ERROR)
 
 
 class _LegacyDatedParquetDataset(ParquetDataset):

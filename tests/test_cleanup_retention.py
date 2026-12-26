@@ -15,6 +15,8 @@ from ionbus_parquet_cache.exceptions import SnapshotNotFoundError
 from ionbus_parquet_cache.partition import PartitionSpec
 from ionbus_parquet_cache.sync_cache import sync_cache_main
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 class DailySource(DataSource):
     def available_dates(self) -> tuple[dt.date, dt.date]:

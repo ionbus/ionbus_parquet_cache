@@ -18,6 +18,8 @@ from ionbus_parquet_cache.non_dated_dataset import (
 )
 from ionbus_parquet_cache.tests.test_v2_datasets import Prices
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 def contents(root: Path):
     return {

@@ -21,6 +21,8 @@ from ionbus_parquet_cache.non_dated_dataset import (
     _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
 )
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 @pytest.fixture(autouse=True)
 def reset_registry() -> None:

@@ -303,14 +303,12 @@ class _LegacyNonDatedParquetDataset(ParquetDataset):
             if not gcs_exists(str(sidecar_path)):
                 return {"info": {}, "provenance": None}
             with gcs_open(str(sidecar_path)) as f:
-                with gzip.open(f, "rb") as gz:
-                    payload = pickle.load(gz)
+                payload = self._read_legacy_pickle(f)
         else:
             sidecar = Path(sidecar_path)
             if not sidecar.exists():
                 return {"info": {}, "provenance": None}
-            with gzip.open(sidecar, "rb") as f:
-                payload = pickle.load(f)
+            payload = self._read_legacy_pickle(sidecar)
 
         if not isinstance(payload, dict):
             raise ValidationError(

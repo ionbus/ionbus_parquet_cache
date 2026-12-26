@@ -22,6 +22,8 @@ from ionbus_parquet_cache.exceptions import (
 from ionbus_parquet_cache.partition import PartitionSpec
 from ionbus_parquet_cache.yaml_config import get_dataset_config
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 @pytest.fixture
 def temp_cache(tmp_path: Path) -> Path:

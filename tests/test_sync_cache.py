@@ -34,6 +34,8 @@ from ionbus_parquet_cache.sync_cache import (
     sync_cache_main,
 )
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 GCS_CACHE = "gs://bucket/cache"
 
 

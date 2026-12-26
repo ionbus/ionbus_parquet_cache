@@ -37,6 +37,8 @@ from ionbus_parquet_cache.non_dated_dataset import (
 from ionbus_parquet_cache.update_datasets import _discover_datasets_from_disk
 from ionbus_parquet_cache.yaml_config import DatasetConfig, load_yaml_file
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 def _rich_dpd(cache_dir: Path, *, name: str = "rich") -> DatedParquetDataset:
     """Return a DPD with non-default values for every DPD config field."""

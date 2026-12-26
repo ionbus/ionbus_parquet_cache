@@ -10,6 +10,8 @@ import pytest
 
 from ionbus_parquet_cache.rename_cache import rename_cache
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 def _make_snapshot_metadata(name: str, suffix: str):
     """Build a minimal SnapshotMetadata for testing without importing DPD."""

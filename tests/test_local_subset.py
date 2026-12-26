@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
+import pytest
 
 from ionbus_parquet_cache.cache_registry import DatasetType
 from ionbus_parquet_cache.cache_registry import (
@@ -22,6 +23,8 @@ from ionbus_parquet_cache.tests.legacy_commands import (
     local_subset_main,
 )
 from ionbus_parquet_cache.update_pipeline import build_update_plan
+
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
 
 
 def _sample_rows() -> pd.DataFrame:

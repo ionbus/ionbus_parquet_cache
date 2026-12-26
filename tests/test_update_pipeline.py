@@ -33,6 +33,8 @@ from ionbus_parquet_cache.update_pipeline import (
     validate_schema,
 )
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 class MockDataSource(DataSource):
     """Simple mock data source for testing."""

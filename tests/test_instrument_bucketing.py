@@ -28,6 +28,8 @@ from ionbus_parquet_cache.dated_dataset import (
 from ionbus_parquet_cache.exceptions import ValidationError
 from ionbus_parquet_cache.partition import PartitionSpec
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
 # ---------------------------------------------------------------------------

@@ -190,8 +190,10 @@ the YAML parser interprets unquoted `NO` as false. Integer keys may
 remain unquoted. This rule applies to keys, so boolean and date values
 can stay as they are.
 
-**Only use a trusted source.** Both preview and conversion load legacy
-pickles, which can execute Python code. The preview builds a temporary
+**Only use a trusted source.** The converter is the only version 2 tool
+that reads 1.x pickles. Both preview and conversion can execute Python
+code when loading metadata, non-dated info or provenance. Keep these
+files inside the source cache. The preview builds a temporary
 copy, so allow enough free space. It prints metadata and provenance that
 may include local configuration. The destination must be a new path
 outside the source. The converter includes existing `yaml/` and `code/`

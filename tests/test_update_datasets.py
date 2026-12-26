@@ -18,6 +18,8 @@ from ionbus_parquet_cache.update_datasets import (
     _discover_datasets_from_disk,
 )
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 class MockDataSource(DataSource):
     """Mock data source for testing."""

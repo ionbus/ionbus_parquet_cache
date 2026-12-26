@@ -27,6 +27,8 @@ from ionbus_parquet_cache.tests.legacy_commands import (
     update_cache_main,
 )
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 @pytest.fixture
 def temp_cache(tmp_path: Path) -> Path:

@@ -19,6 +19,8 @@ from ionbus_parquet_cache.non_dated_dataset import (
 )
 from ionbus_parquet_cache.snapshot import generate_snapshot_suffix
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 @pytest.fixture
 def temp_cache(tmp_path: Path) -> Path:

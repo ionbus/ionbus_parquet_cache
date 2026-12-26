@@ -30,6 +30,8 @@ from ionbus_parquet_cache.snapshot_history import (
     SnapshotLineage,
 )
 
+pytestmark = pytest.mark.usefixtures("legacy_pickle_reads")
+
 
 @pytest.fixture
 def temp_cache(tmp_path: Path) -> Path:
