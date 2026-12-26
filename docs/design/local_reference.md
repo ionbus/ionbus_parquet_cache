@@ -228,6 +228,23 @@ source row group at a time and preserves its boundaries up to PyArrow's
 writer limit. Allow memory for the largest decoded row group. Other
 data files are copied byte for byte.
 
+### Switch applications and roll back
+
+1. Keep the 1.x environment and original root available. Pause writers and
+   incoming syncs while making a consistent copy. Rehearse conversion on
+   that trusted copy first.
+2. Compare snapshot IDs, date ranges, row counts, keys and representative
+   values in the two environments. Check notes and provenance. If you
+   selected full history, open at least one older snapshot by ID.
+3. For the actual switch, stop writes, convert the final source to a fresh
+   destination and repeat the checks. Point version 2 readers at that
+   destination. Keep one writer per dataset and resume it only after
+   validating reads.
+4. To roll back, stop version 2 writes and syncs. Switch both the software
+   and the cache path back to 1.x. The original root stops at the point of
+   conversion. Preserve the version 2 directory and replay later updates
+   from the upstream data source if needed. There is no reverse converter.
+
 ## Low-level storage
 
 A manifest stays pinned to its ID. Call `open()` again to resolve the

@@ -15,5 +15,28 @@ ionbus-build show-recipe
 ionbus-build release all --tag --push --dry-run
 ```
 
+## Check version 2 migration before publishing
+
+Run the following from a checkout with the local `1.8.2.0` tag. Use a
+Python environment with pip and the runtime dependencies installed.
+Pass the exact candidate wheel you plan to publish. Run the check on
+Python 3.9 and 3.12.
+
+```bash
+python integration_tests/check_migration.py dist/ionbus_parquet_cache-2.0.0.0rc1-py3-none-any.whl
+```
+
+The check extracts the tagged 1.x code and installs the candidate wheel
+into separate temporary directories without downloading dependencies.
+It creates dated and non-dated snapshots, exercises preview, current-only
+and full-history conversion, then updates the converted dataset twice.
+It checks the original files by hash and reopens them with 1.x.
+The workers block Python socket connections and common cloud imports.
+
+Also rehearse [migration and rollback](docs/design/local_reference.md#switch-applications-and-roll-back)
+with a trusted copy of a representative cache before switching production.
+
+## Publish
+
 When ready, `ionbus-build release all --tag --push` pushes the branch,
 publishes to Conda and PyPI, then pushes the release tag.
