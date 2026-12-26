@@ -2,6 +2,7 @@
 
 import datetime as dt
 import sys
+import time
 from dataclasses import replace
 
 import pyarrow as pa
@@ -23,10 +24,10 @@ from ionbus_parquet_cache.local_restore import republish
 from ionbus_parquet_cache.local_snapshots import _store
 from ionbus_parquet_cache.local_sync import sync_local
 
-FIRST = "1H4DW00"
-BASE = "1H4DW01"
-TRIM = "1H4DW02"
-UNDO = "1H4DW03"
+FIRST = "0T4DW00"
+BASE = "0T4DW01"
+TRIM = "0T4DW02"
+UNDO = "0T4DW03"
 CUTOFF = dt.date(2024, 1, 3)
 
 
@@ -34,7 +35,7 @@ CUTOFF = dt.date(2024, 1, 3)
 def prices(tmp_path, monkeypatch):
     site = tmp_path / "site"
     build_reference_cache(site)
-    ids = iter([TRIM, UNDO, "1H4DW04"])
+    ids = iter([TRIM, UNDO, "0T4DW04"])
     monkeypatch.setattr(
         local_restore, "generate_snapshot_suffix", lambda: next(ids)
     )
@@ -176,7 +177,7 @@ def test_non_dated_rollback(prices, monkeypatch):
         provenance={"new": True},
     )
     monkeypatch.setattr(
-        local_restore, "generate_snapshot_suffix", lambda: "1H4DW04"
+        local_restore, "generate_snapshot_suffix", lambda: "0T4DW04"
     )
     result = republish(store, "rollback", snapshot=TRIM, apply=True)
     assert result.inventory.equals(old.inventory)
@@ -201,3 +202,32 @@ def test_preview_cli(prices, monkeypatch, capsys):
     local_restore.main()
     assert "Would publish" in capsys.readouterr().out
     assert files(prices.root) == before
+
+
+def test_reference_restore_commands_with_real_clock(
+    tmp_path, monkeypatch, capsys
+):
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    root = site / "market"
+    store = _store(root, "Daily_prices", "dated")
+
+    def run(action, *args):
+        previous = store.latest()
+        argv = ["restore-cache", action, str(root), store.name, *args]
+        monkeypatch.setattr(sys, "argv", argv)
+        local_restore.main()
+        assert "Would publish" in capsys.readouterr().out
+        assert store.latest() == previous
+        argv.append("--apply")
+        local_restore.main()
+        assert "Published" in capsys.readouterr().out
+        assert store.latest() > previous
+        return sorted(store.read_data(store.open()).Close.tolist())
+
+    assert run("trim", "--before", "2024-01-03") == [101]
+    # Snapshot IDs have one-second resolution.
+    time.sleep(1)
+    assert run("undo-trim", store.latest()) == [100, 101]
+    time.sleep(1)
+    assert run("rollback", FIRST) == [100]

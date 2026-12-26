@@ -87,7 +87,7 @@ def test_reference_site(tmp_path):
         for row in catalog["datasets"]
     }
     prices = stores["Daily_prices"]
-    assert prices.read_data(prices.open("1H4DW00")).Close.tolist() == [100]
+    assert prices.read_data(prices.open("0T4DW00")).Close.tolist() == [100]
     assert prices.read_data(prices.open()).Close.tolist() == [100, 101]
     quotes = stores["Quotes"]
     row = quotes.read_data(

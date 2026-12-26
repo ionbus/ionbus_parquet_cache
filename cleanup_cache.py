@@ -290,7 +290,9 @@ def _run_cleanup(
 
         # Generate cleanup script
         if older_than_days or keep_last or snapshot_suffix:
-            script_path = _generate_cleanup_script(cache_path, files_to_delete)
+            script_path = _generate_cleanup_script(
+                cache_path, files_to_delete
+            )
             logger.info(
                 f"\nWrote cleanup script: {script_path}\n"
                 "Review the script, then run it to delete files."
@@ -683,7 +685,9 @@ def _discover_dpd_snapshots(
             sidecars: list[Path] = []
             if metadata.provenance is not None:
                 sidecar = (
-                    item / "_provenance" / f"{name}_{suffix}.provenance.pkl.gz"
+                    item
+                    / "_provenance"
+                    / f"{name}_{suffix}.provenance.pkl.gz"
                 )
                 if sidecar.exists():
                     sidecars.append(sidecar)

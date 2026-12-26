@@ -2269,7 +2269,9 @@ def test_skipped_ticker_aborts_before_replacing_files(
     source.value = 2
     start, end = source.available_dates()
     with pytest.raises(ValidationError, match="skipped chunk overlaps"):
-        dataset.update(source, start_date=start, end_date=end, restate=restate)
+        dataset.update(
+            source, start_date=start, end_date=end, restate=restate
+        )
     assert sorted(dataset.dataset_dir.rglob("*.parquet")) == before
     assert not list(dataset.dataset_dir.glob("_tmp_*"))
     assert not dataset.refresh()

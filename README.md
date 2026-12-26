@@ -254,7 +254,7 @@ df_current = current_dpd.read_data(start_date="2024-01-01")
 # Get old version from archive cache (can specify snapshot)
 archive_dpd = registry.get_dataset("md.futures_daily", cache_name="archive")
 df_old = archive_dpd.read_data(
-    snapshot="1H4DW00",  # specific old snapshot
+    snapshot="0T4DW00",  # specific old snapshot
     start_date="2024-01-01"
 )
 
@@ -365,7 +365,7 @@ different data.
 ### Reading from historical snapshots
 
 Every update creates a new snapshot with a unique suffix (7-character base-36
-encoding of the Unix timestamp, e.g. `1H4DW00`). Suffixes sort lexicographically
+encoding of the Unix timestamp, e.g. `0T4DW00`). Suffixes sort lexicographically
 in chronological order and are valid through April 5, 4453 (when 36^7 seconds
 elapses since the Unix epoch). You can read from any snapshot.
 
@@ -384,7 +384,7 @@ df = registry.read_data("md.futures_daily", start_date="2024-01-01")
 
 # Inspect the snapshot selected by the registry
 suffix = registry.get_latest_snapshot("md.futures_daily")
-print(suffix)  # e.g. "1H4DW01"
+print(suffix)  # e.g. "0T4DW01"
 
 # Pin to a specific snapshot for a reproducible read
 df = registry.read_data(
@@ -397,12 +397,12 @@ df = registry.read_data(
 df = registry.read_data(
     "md.futures_daily",
     start_date="2024-01-01",
-    snapshot="1H4DW00",
+    snapshot="0T4DW00",
 )
 
 # Also works with read_data_pl and pyarrow_dataset
-df_pl = registry.read_data_pl("md.futures_daily", snapshot="1H4DW00")
-dataset = registry.pyarrow_dataset("md.futures_daily", snapshot="1H4DW00")
+df_pl = registry.read_data_pl("md.futures_daily", snapshot="0T4DW00")
+dataset = registry.pyarrow_dataset("md.futures_daily", snapshot="0T4DW00")
 ```
 
 ### Snapshot history and provenance
@@ -421,7 +421,7 @@ for entry in history:
     print(entry.snapshot, entry.operation, entry.base_snapshot)
 
 # The registry exposes the same API
-history = registry.cache_history("md.futures_daily", snapshot="1H4DW01")
+history = registry.cache_history("md.futures_daily", snapshot="0T4DW01")
 ```
 
 Lineage records include the operation (`initial`, `update`, `backfill`,
@@ -438,7 +438,7 @@ that payload. Load it explicitly when needed:
 provenance = dpd.read_provenance()
 npd = registry.get_dataset("ref.instrument_master")
 provenance = npd.read_provenance()
-provenance = registry.read_provenance("md.futures_daily", snapshot="1H4DW01")
+provenance = registry.read_provenance("md.futures_daily", snapshot="0T4DW01")
 ```
 
 If a snapshot has no external provenance sidecar, `read_provenance()` returns
@@ -455,7 +455,7 @@ df = npd.read_data()
 df = registry.read_data("ref.instrument_master")
 
 # Read from a specific historical snapshot
-df = registry.read_data("ref.instrument_master", snapshot="1H4DW00")
+df = registry.read_data("ref.instrument_master", snapshot="0T4DW00")
 ```
 
 ## Writing a DataSource
@@ -787,7 +787,7 @@ Read stored annotations from snapshot metadata:
 
 ```python
 annotations = ds.get_annotations()
-old_annotations = ds.get_annotations(snapshot="1H4DW00")
+old_annotations = ds.get_annotations(snapshot="0T4DW00")
 ```
 
 The method returns a copy of the current or requested snapshot dictionary, or
@@ -817,7 +817,7 @@ Read stored notes from snapshot metadata:
 
 ```python
 notes = ds.get_notes()
-old_notes = ds.get_notes(snapshot="1H4DW00")
+old_notes = ds.get_notes(snapshot="0T4DW00")
 ```
 
 The method returns `str | None`. DPDs store notes in captured YAML snapshot
@@ -851,7 +851,7 @@ Read stored column descriptions from snapshot metadata:
 
 ```python
 descriptions = ds.get_column_descriptions()
-old_descriptions = ds.get_column_descriptions(snapshot="1H4DW00")
+old_descriptions = ds.get_column_descriptions(snapshot="0T4DW00")
 ```
 
 The method returns a copy of the current or requested snapshot dictionary, or

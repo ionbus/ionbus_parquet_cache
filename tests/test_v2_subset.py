@@ -16,8 +16,8 @@ from ionbus_parquet_cache.local_snapshots import LocalSnapshots, _store
 from ionbus_parquet_cache.local_subset import local_subset_main
 from ionbus_parquet_cache.local_sync import sync_local
 
-FIRST = "1H4DW00"
-LAST = "1H4DW01"
+FIRST = "0T4DW00"
+LAST = "0T4DW01"
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ datasets:
     dest_name: bids
     instruments: [NQ]
 """)
-    ids = iter([FIRST, LAST, "1H4DW02", "1H4DW03"])
+    ids = iter([FIRST, LAST, "0T4DW02", "0T4DW03"])
     monkeypatch.setattr(
         import_module("ionbus_parquet_cache.local_subset"),
         "generate_snapshot_suffix",

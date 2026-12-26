@@ -24,8 +24,8 @@ daily snapshot has one trading day. The second reuses that file and adds
 another day. The quotes dataset has monthly partitions split into instrument
 buckets. The calendar is a non-dated import.
 
-The current prices manifest is `market/Daily_prices/_meta_data/1H4DW01.parquet`.
-Its optional provenance is `market/Daily_prices/_provenance/1H4DW01.json`.
+The current prices manifest is `market/Daily_prices/_meta_data/0T4DW01.parquet`.
+Its optional provenance is `market/Daily_prices/_provenance/0T4DW01.json`.
 The directory determines the local dataset name. Each manifest keeps the
 name used when that snapshot was published. Renaming a local dataset
 directory leaves historical files unchanged. Open the new name before
@@ -45,12 +45,12 @@ for row in catalog["datasets"]:
 
 prices = LocalSnapshots(site / "market/Daily_prices", "Daily_prices", "dated")
 current = prices.open()
-print(current.header["suffix"])              # 1H4DW01
+print(current.header["suffix"])              # 0T4DW01
 print(current.inventory.to_pylist())         # two file references
 print(prices.read_data(current))             # pandas
 print(prices.dataset(current).to_table())    # Arrow
 print(prices.read_provenance(current))
-print(prices.read_data(prices.open("1H4DW00")))  # one trading day
+print(prices.read_data(prices.open("0T4DW00")))  # one trading day
 ```
 
 ## Publish a site catalog
@@ -131,7 +131,7 @@ print(daily.read_provenance())
 Use the regular constructor for new datasets. Use `open()` on an existing
 dataset to restore its configuration. Reads stay pinned until `refresh()`.
 Call `is_update_available()` to check without changing the selection.
-Use `open(..., snapshot="1H4DW00")` to read a known manifest even if the
+Use `open(..., snapshot="0T4DW00")` to read a known manifest even if the
 pointer is missing. Explicit recovery with `open(..., ignore_latest=True)`
 leaves the pointer unchanged. A stale writer must refresh before updating.
 
@@ -150,7 +150,7 @@ copies the reference calendar under a new name.
 
 ```bash
 cache=/tmp/ionbus-reference/market
-source_file="$cache/non-dated/calendar/_data/1H4DW02/data.parquet"
+source_file="$cache/non-dated/calendar/_data/0T4DW02/data.parquet"
 import-npd "$cache" calendar_copy "$source_file" --dry-run
 import-npd "$cache" calendar_copy "$source_file"
 ```
@@ -219,7 +219,7 @@ is independently writable. Schedule exactly one writer per dataset and
 coordinate incoming transfers with updates. Sync does not execute code.
 Review downloaded configuration and code before running local updates.
 
-For a known snapshot use `--dataset Daily_prices --snapshot 1H4DW00`.
+For a known snapshot use `--dataset Daily_prices --snapshot 0T4DW00`.
 Historical pulls preserve a newer destination pointer. Retry a transfer
 interrupted before `latest` with the same or a newer snapshot. For a
 damaged pointer use the repair procedure above.
@@ -256,6 +256,13 @@ Preflight checks the selection before copying any files. A normal sync
 stops if the destination is newer. A shared snapshot ID must have identical
 manifest bytes. Sync checks the selected IDs and the current destination
 ID when available at the source. Use `--all-snapshots` for full history.
+
+Send corrections to the dataset provider. If the destination's current
+snapshot is absent from the source and sync would advance `latest`, both
+preview and sync warn. The source may have retired that snapshot, or it
+may contain local edits. Sync continues without merging changes. A normal
+pull retains the previous snapshot for rollback. Cleanup or `--delete` can
+retire it. Use a separate dataset name for independent local edits.
 
 Existing immutable data and provenance with matching relative paths and
 sizes skip hashing. New copies are verified. Use `--verify` to checksum
@@ -304,7 +311,7 @@ and keeps its newest snapshot.
 python -m ionbus_parquet_cache.local_cleanup /tmp/ionbus-reference/market Daily_prices --keep-last 1 --grace-seconds 3600
 ```
 
-Use `--snapshot 1H4DW00` in place of `--keep-last 1` to retire just that
+Use `--snapshot 0T4DW00` in place of `--keep-last 1` to retire just that
 historical ID. Add `--non-dated` for a dataset under `non-dated/`.
 Review the preview, then repeat with `--apply` to recompute the plan
 and remove the listed files. The current snapshot always stays.
@@ -341,10 +348,13 @@ partition overlapping the cutoff stays intact. The command skips a trim
 that changes nothing and refuses one that would remove every partition.
 
 After applying the trim, preview an undo using the trim ID you recorded.
-For example, if the applied ID was `1H4DW02`, run
+Snapshot IDs have one-second resolution. Wait for the clock to advance
+between publications. The following example reads the ID immediately
+after applying the trim.
 
 ```bash
-python -m ionbus_parquet_cache.local_restore undo-trim "$cache" Daily_prices 1H4DW02
+trim_id=$(cat "$cache/Daily_prices/latest")
+python -m ionbus_parquet_cache.local_restore undo-trim "$cache" Daily_prices "$trim_id"
 ```
 
 Undo requires that exact trim to still be current and the pre-trim
@@ -354,7 +364,7 @@ explicit rollback. Rollback makes the selected snapshot's contents
 current, so later changes will be absent from the new snapshot.
 
 ```bash
-python -m ionbus_parquet_cache.local_restore rollback "$cache" Daily_prices 1H4DW00
+python -m ionbus_parquet_cache.local_restore rollback "$cache" Daily_prices 0T4DW00
 ```
 
 Use `--non-dated` for a non-dated rollback. All three operations reuse

@@ -47,7 +47,7 @@ def build_reference_cache(site: Path) -> None:
 
     files = []
     start = dt.date(2024, 1, 2)
-    for i, suffix in enumerate(["1H4DW00", "1H4DW01"]):
+    for i, suffix in enumerate(["0T4DW00", "0T4DW01"]):
         date = start + dt.timedelta(days=i)
         table = pa.table(
             {"Date": [date], "Ticker": ["ES"], "Close": [100 + i]}
@@ -94,7 +94,7 @@ def build_reference_cache(site: Path) -> None:
         files.append(
             _save(
                 quotes,
-                f"{INSTRUMENT_BUCKET_COL}={bucket}/month=M2024-01/1H4DW00.parquet",
+                f"{INSTRUMENT_BUCKET_COL}={bucket}/month=M2024-01/0T4DW00.parquet",
                 table,
                 **{INSTRUMENT_BUCKET_COL: bucket, "month": "M2024-01"},
             )
@@ -103,7 +103,7 @@ def build_reference_cache(site: Path) -> None:
         Manifest.build(
             name=quotes.name,
             kind=quotes.kind,
-            suffix="1H4DW00",
+            suffix="0T4DW00",
             schema=table.schema,
             partitions=pa.schema(
                 [(INSTRUMENT_BUCKET_COL, pa.string()), ("month", pa.string())]
@@ -123,10 +123,10 @@ def build_reference_cache(site: Path) -> None:
         Manifest.build(
             name=calendar.name,
             kind=calendar.kind,
-            suffix="1H4DW02",
+            suffix="0T4DW02",
             schema=table.schema,
             partitions=pa.schema([]),
-            files=[_save(calendar, "_data/1H4DW02/data.parquet", table)],
+            files=[_save(calendar, "_data/0T4DW02/data.parquet", table)],
         )
     )
 

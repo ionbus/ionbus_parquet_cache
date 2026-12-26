@@ -1551,7 +1551,9 @@ class TestPostSyncFunctions:
         """Local-to-GCS push should copy files then run sync functions."""
         hook_file = _write_sync_hooks(source_with_dpd)
         uploads: list[str] = []
-        monkeypatch.setattr("ionbus_parquet_cache.gcs_utils.gcs_find", lambda _: [])
+        monkeypatch.setattr(
+            "ionbus_parquet_cache.gcs_utils.gcs_find", lambda _: []
+        )
 
         monkeypatch.setattr(
             "ionbus_parquet_cache.gcs_utils.should_upload",

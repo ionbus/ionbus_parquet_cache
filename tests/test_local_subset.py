@@ -193,7 +193,9 @@ def test_local_subset_publishes_filtered_dpd_snapshot(tmp_path: Path) -> None:
     assert results[0].status == "published"
     assert results[0].rows == 2
     dest = _get_dest_dpd(dest_cache, "md.etfs_daily")
-    actual = dest.read_data().sort_values("instrument_id").reset_index(drop=True)
+    actual = (
+        dest.read_data().sort_values("instrument_id").reset_index(drop=True)
+    )
     assert actual["instrument_id"].tolist() == ["ETF1", "ETF2"]
     assert actual["close"].tolist() == [10.0, 20.0]
     assert dest.get_notes() == "Local ETF subset."

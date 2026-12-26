@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import shutil
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from ionbus_parquet_cache.snapshot_manifest import (
     validate_dataset,
 )
 
+_LOG = logging.getLogger(__name__)
 _RESERVED = {"code", "yaml", "non-dated"}
 
 
@@ -101,6 +103,7 @@ class _Transfer:
     manifests: list[_Copy]
     latest: str | None
     retention: RetentionPlan | None = None
+    missing_at_source: str | None = None
 
     def apply(self) -> None:
         for item in self.files:
@@ -172,14 +175,19 @@ def _plan(
 
     # Check the previous tip on incremental pulls too. Older history is
     # selected explicitly, so a normal pull need not scan the source.
-    if current is not None and current not in ids:
-        tip = source._manifest_path(current)
-        if tip.is_file() and not _same_bytes(
-            tip, dest._manifest_path(current)
-        ):
-            raise SyncError(
-                f"Conflicting manifest for {dest.name} at {current}"
-            )
+    # An interrupted publication can leave a newer manifest than latest.
+    missing_at_source = None
+    for suffix in dict.fromkeys((current, pinned)):
+        if suffix is None or suffix in ids:
+            continue
+        tip = source._manifest_path(suffix)
+        if tip.is_file():
+            if not _same_bytes(tip, dest._manifest_path(suffix)):
+                raise SyncError(
+                    f"Conflicting manifest for {dest.name} at {suffix}"
+                )
+        elif suffix == pinned and incoming > suffix:
+            missing_at_source = suffix
 
     files = {}
     manifests = []
@@ -231,7 +239,11 @@ def _plan(
         _check_replacements(dest, replacements)
     latest = max(current, incoming) if current else incoming
     transfer = _Transfer(
-        dest, pending, manifests, latest if latest != pinned else None
+        dest,
+        pending,
+        manifests,
+        latest if latest != pinned else None,
+        missing_at_source=missing_at_source,
     )
     if grace_seconds is not None:
         # A forced transfer to a newer destination can fill older gaps,
@@ -415,6 +427,15 @@ def sync_local(
     _check_write_paths(dst, selected)
     removals = []
     for transfer in transfers:
+        if transfer.missing_at_source:
+            _LOG.warning(
+                "%s: destination snapshot %s is absent from the source. "
+                "Advancing to %s may supersede local corrections. "
+                "The source may also have retired this snapshot.",
+                transfer.destination.root,
+                transfer.missing_at_source,
+                transfer.latest,
+            )
         plan = transfer.retention
         if plan is not None:
             removals.extend(plan.removals)

@@ -47,7 +47,7 @@ def generate_snapshot_suffix(timestamp: float | None = None) -> str:
 
     Example:
         >>> generate_snapshot_suffix(1704067200.0)  # 2024-01-01 00:00:00 UTC
-        '1H4DW00'
+        '0S6K2O0'
     """
     seconds = int(timestamp) if timestamp is not None else int(time.time())
     suffix = int_to_base(seconds, base=36, minimum_width=SUFFIX_LENGTH)
@@ -73,7 +73,7 @@ def parse_snapshot_suffix(suffix: str) -> int:
         ValueError: If suffix is invalid.
 
     Example:
-        >>> parse_snapshot_suffix("1H4DW00")
+        >>> parse_snapshot_suffix("0S6K2O0")
         1704067200
     """
     if not SUFFIX_PATTERN.match(suffix):

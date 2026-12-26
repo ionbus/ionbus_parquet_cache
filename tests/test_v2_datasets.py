@@ -126,7 +126,7 @@ def test_existing_bucket_and_direct_non_dated(tmp_path):
     ).Ticker.tolist() == ["NQ"]
     assert reg.read_data("site:calendar").Exchange.tolist() == ["Example"]
     assert reg.read_data(
-        "site:Daily_prices", snapshot="1H4DW00"
+        "site:Daily_prices", snapshot="0T4DW00"
     ).Close.tolist() == [100]
     assert (
         reg.get_dataset("Daily_prices").get_annotations()["flags"][1]
@@ -146,7 +146,7 @@ def test_lookup_misses_versus_broken_caches(tmp_path):
         reg.get_dataset("first:calendar")
     assert reg.get_dataset("second:Daily_prices") is not None
     (tmp_path / "local").mkdir()
-    assert reg.get_dataset("Daily_prices").current_suffix == "1H4DW01"
+    assert reg.get_dataset("Daily_prices").current_suffix == "0T4DW01"
     assert reg.get_dataset("first:Daily_prices") is None
     with pytest.raises(ValidationError):
         reg.get_dataset("missing:Daily_prices")
@@ -194,12 +194,12 @@ def test_import_and_reload(tmp_path, layout):
 def test_legacy_is_never_loaded_or_overwritten(tmp_path):
     d = DatedParquetDataset(cache_dir=tmp_path, name="prices")
     d.meta_dir.mkdir(parents=True)
-    (d.meta_dir / "prices_1H4DW00.pkl.gz").write_bytes(b"legacy")
+    (d.meta_dir / "prices_0T4DW00.pkl.gz").write_bytes(b"legacy")
     with pytest.raises(SnapshotPublishError, match="Convert"):
         d.update(Prices(d))
     n = NonDatedParquetDataset(cache_dir=tmp_path, name="cal")
     n.npd_dir.mkdir(parents=True)
-    old = n.npd_dir / "cal_1H4DW00.parquet"
+    old = n.npd_dir / "cal_0T4DW00.parquet"
     old.touch()
     with pytest.raises(SnapshotPublishError, match="Convert"):
         n.import_snapshot(old)
@@ -223,7 +223,7 @@ def test_failed_refresh_keeps_previous_data(tmp_path):
     d = DatedParquetDataset(cache_dir=tmp_path, name="prices")
     first = d.update(Prices(d))
     pointer = d.dataset_dir / "latest"
-    pointer.write_text("1H4DW09")
+    pointer.write_text("0T4DW09")
     with pytest.raises(SnapshotNotFoundError):
         d.refresh()
     assert d.current_suffix == first
@@ -234,7 +234,7 @@ def test_failed_refresh_keeps_previous_data(tmp_path):
         ).current_suffix
         == first
     )
-    assert pointer.read_text() == "1H4DW09"
+    assert pointer.read_text() == "0T4DW09"
 
 
 def test_same_second_update_and_import(tmp_path, monkeypatch):

@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from ionbus_parquet_cache.exceptions import ValidationError
+from ionbus_parquet_cache.exceptions import ParquetCacheError, ValidationError
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots, _store
 
 
@@ -176,14 +176,17 @@ def main() -> None:
     )
     args = parser.parse_args()
     kind = "non-dated" if args.non_dated else "dated"
-    store = _store(args.cache, args.dataset, kind)
-    plan = cleanup(
-        store,
-        grace_seconds=args.grace_seconds,
-        keep_last=args.keep_last,
-        snapshot=args.snapshot,
-        apply=args.apply,
-    )
+    try:
+        store = _store(args.cache, args.dataset, kind)
+        plan = cleanup(
+            store,
+            grace_seconds=args.grace_seconds,
+            keep_last=args.keep_last,
+            snapshot=args.snapshot,
+            apply=args.apply,
+        )
+    except (ParquetCacheError, OSError, ValueError) as exc:
+        parser.error(f"{kind} dataset {args.dataset!r}: {exc}")
     for suffix in sorted(plan.deferred):
         print(f"Reader grace protects {suffix}")
     for path in plan.removals:

@@ -14,8 +14,8 @@ from ionbus_parquet_cache.local_snapshots import _store
 from ionbus_parquet_cache.local_sync import sync_local
 
 NAME = "Daily_prices"
-FIRST = "1H4DW00"
-LAST = "1H4DW01"
+FIRST = "0T4DW00"
+LAST = "0T4DW01"
 
 
 @pytest.fixture
@@ -270,7 +270,7 @@ def test_retry_after_interrupted_pointer_and_new_snapshot(
         assert not pointer.exists()
     else:
         assert replica.latest() == FIRST
-    next_id = "1H4DW02"
+    next_id = "0T4DW02"
     upstream.publish(daily(upstream, next_id))
     before = _files(dest)
     assert pointer in sync_local(source, dest, dry_run=True)
@@ -318,7 +318,7 @@ include_code: false
     before = _files(source)
     monkeypatch.setattr(
         "ionbus_parquet_cache.non_dated_dataset.generate_snapshot_suffix",
-        lambda: "1H4DW03",
+        lambda: "0T4DW03",
     )
     calendar.import_snapshot(
         next((source / "non-dated").rglob("data.parquet"))
@@ -579,7 +579,7 @@ def test_delete_unique_data_and_preserve_later_history(tmp_path):
     upstream.publish(daily(upstream, LAST))
     replica.publish(daily(replica, FIRST))
     expired = replica.root / next(replica.open().references())["path"]
-    for suffix in ("1H4DW02", "1H4DW03"):
+    for suffix in ("0T4DW02", "0T4DW03"):
         replica.publish(daily(replica, suffix))
     with pytest.raises(SyncError, match="newer"):
         sync_local(source, dest, **DELETE)
@@ -587,8 +587,8 @@ def test_delete_unique_data_and_preserve_later_history(tmp_path):
     assert expired.exists()
     sync_local(source, dest, force=True, **DELETE)
     assert not expired.exists()
-    assert set(replica._ids()) == {LAST, "1H4DW02", "1H4DW03"}
-    assert replica.latest() == "1H4DW03"
+    assert set(replica._ids()) == {LAST, "0T4DW02", "0T4DW03"}
+    assert replica.latest() == "0T4DW03"
 
 
 def test_delete_rejects_incomplete_listing(source, tmp_path):
@@ -601,3 +601,39 @@ def test_delete_rejects_incomplete_listing(source, tmp_path):
     with pytest.raises(SyncError, match="Unrecognized manifest"):
         sync_local(source, dest, **DELETE)
     assert _files(dest) == before
+
+
+@pytest.mark.parametrize("mode", ["push", "pull"])
+def test_warn_when_advancing_past_local_change(
+    source, tmp_path, monkeypatch, caplog, mode
+):
+    from ionbus_parquet_cache import local_restore
+
+    dest = tmp_path / "dest"
+    sync_local(source, dest, all_snapshots=True)
+    replica = _store(dest, NAME, "dated")
+    upstream = _store(source, NAME, "dated")
+    local_id, incoming = "0T4DW02", "0T4DW03"
+    ids = iter([local_id, incoming])
+    monkeypatch.setattr(
+        local_restore, "generate_snapshot_suffix", lambda: next(ids)
+    )
+    local_restore.republish(replica, "rollback", snapshot=FIRST, apply=True)
+    local_restore.republish(upstream, "rollback", snapshot=FIRST, apply=True)
+    assert not caplog.records
+
+    for preview in (True, False):
+        caplog.clear()
+        sync_local(source, dest, mode=mode, dry_run=preview)
+        assert len(caplog.records) == 1
+        assert all(
+            text in caplog.text
+            for text in (NAME, local_id, incoming, "local corrections")
+        )
+        assert replica.latest() == (local_id if preview else incoming)
+        assert replica.open(local_id).header["suffix"] == local_id
+
+    caplog.clear()
+    assert sync_local(source, dest, mode=mode) == []
+    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
+    assert not caplog.records

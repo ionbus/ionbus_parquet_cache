@@ -145,3 +145,27 @@ def test_cli_previews_one_dataset(store, monkeypatch, capsys):
     args.append("--apply")
     main()
     assert not store._manifest_path(SECOND).exists()
+
+
+def test_cleanup_unknown_dataset(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "cleanup-cache",
+            str(tmp_path),
+            "Typo",
+            "--keep-last",
+            "1",
+            "--grace-seconds",
+            "0",
+            "--apply",
+        ],
+    )
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert "Typo" in message and "No current snapshot" in message
+    assert "Traceback" not in message
+    assert not (tmp_path / "Typo").exists()
