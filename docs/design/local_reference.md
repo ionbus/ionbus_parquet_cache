@@ -10,9 +10,9 @@ back it up and review both histories before restoring a known-good copy
 in a separate root.
 
 The installed v2 commands are `convert-cache`, `sync-cache`, `cleanup-cache`,
-`restore-cache`, `rename-cache`, `subset-cache`, `yaml-create-datasets` and
-`update-cache`. Use `convert-cache` only with trusted 1.x input. The other
-commands operate on local v2 caches.
+`restore-cache`, `rename-cache`, `subset-cache`, `yaml-create-datasets`,
+`update-cache`, `import-npd` and `repair-cache`. Use `convert-cache` only
+with trusted 1.x input. The other commands operate on local v2 caches.
 
 Staged files use normal file permissions subject to the process umask and
 directory ACLs. For example, a umask of `022` normally produces `0644` files.
@@ -91,7 +91,33 @@ Calendar dates are Arrow `date32` for all partition granularities. Pandas
 keeps `.dt` access, although timestamp resolution can change. Only
 timezone-free midnight timestamps can be converted to calendar dates.
 Use `NonDatedParquetDataset.import_snapshot()` for Parquet files or Hive
-directories. The v2 writer refuses legacy datasets and replicas.
+directories. A synced v2 dataset is independently writable. Convert
+legacy datasets before updating them.
+
+## Import a non-dated snapshot
+
+Use the installed `import-npd` command with an existing local cache
+root, a dataset name and a Parquet file or Hive directory. The example
+copies the reference calendar under a new name.
+
+```bash
+cache=/tmp/ionbus-reference/market
+source_file="$cache/non-dated/calendar/_data/1H4DW02/data.parquet"
+import-npd "$cache" calendar_copy "$source_file" --dry-run
+import-npd "$cache" calendar_copy "$source_file"
+```
+
+A dry run reads the input, computes checksums and validates the proposed
+inventory without copying files or publishing a pointer. The ID can change
+between preview and publication. The default checks every Parquet footer.
+`--skip-validation` skips the additional per-file footer checks. Arrow
+still needs a readable dataset schema.
+
+Use `--info-file PATH` for YAML notes, annotations and column descriptions.
+Omitted fields carry forward. Use `--provenance-file PATH` for a YAML mapping
+specific to this snapshot. The writer stores it as JSON and records the
+reference in the manifest. The older `python -m ionbus_parquet_cache.import_npd`
+invocation operates on 1.x caches only.
 
 ## Convert a trusted local 1.x cache
 
@@ -150,6 +176,20 @@ current pointer. An explicit ID bypasses the pointer. For recovery,
 changes. `LocalSnapshots.repair_latest()` verifies the newest manifest,
 its files and provenance before replacing the local pointer. The same
 procedure works for local updates and downloaded snapshots.
+
+Run repair as the dataset's single writer. Use `--non-dated` for a
+non-dated dataset. The preview verifies the same files as the repair.
+
+```bash
+cache=/tmp/ionbus-reference/market
+repair-cache "$cache" Daily_prices --rebuild-latest --dry-run
+repair-cache "$cache" Daily_prices --rebuild-latest
+```
+
+If the newest manifest or a referenced file fails verification, repair
+stops and leaves the pointer unchanged. A correct pointer keeps its
+modification time. Replacing a missing, stale or malformed pointer
+restarts the cleanup grace period.
 
 The [manifest](../../snapshot_manifest.py) stores the dataset schema as
 Arrow IPC and the inventory as Parquet. The local publisher expects

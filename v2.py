@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import shutil
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from pydantic import PrivateAttr
 
+from ionbus_parquet_cache import snapshot_json
 from ionbus_parquet_cache.cache_registry import CacheRegistry as BaseRegistry
 from ionbus_parquet_cache.cache_registry import DatasetType
 from ionbus_parquet_cache.dated_dataset import (
@@ -431,13 +433,24 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
             "directory_snapshot"
         )
 
-    def import_snapshot(self, source_path, info=None, provenance=None):
+    def import_snapshot(
+        self,
+        source_path,
+        info=None,
+        provenance=None,
+        *,
+        dry_run: bool = False,
+        skip_validation: bool = False,
+    ) -> str:
+        """Validate a local import and return its proposed or published ID."""
         self._before_write()
         return self._import_with_id(
-            Path(source_path),
+            _local_root(source_path),
             generate_snapshot_suffix(),
             self._resolve_import_info(info),
             self._normalize_import_provenance(provenance),
+            dry_run=dry_run,
+            skip_validation=skip_validation,
         )
 
     def _import_with_id(
@@ -446,6 +459,9 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
         suffix: str,
         attributes: dict,
         payload: dict | None,
+        *,
+        dry_run: bool = False,
+        skip_validation: bool = False,
     ):
         """Used by normal imports and the trusted converter."""
         store = self._store
@@ -453,6 +469,10 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
         manifest_path = store._manifest_path(suffix)
         if not source.exists():
             raise FileNotFoundError(source)
+        if "_meta_data" in source.resolve().parts:
+            raise ValidationError("Cannot import snapshot metadata as data")
+        snapshot_json.dumps(attributes)
+        snapshot_json.dumps(payload)
         if not source.is_file() and not source.is_dir():
             raise SnapshotPublishError(f"Invalid import source {source}")
         check_snapshot_order(self.current_suffix, suffix)
@@ -469,9 +489,14 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
         )
         partition_keys = set()
         files = []
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=target.parent) as staging:
-            staged = Path(staging) / suffix
+        if not dry_run:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        with (
+            nullcontext()
+            if dry_run
+            else TemporaryDirectory(dir=target.parent)
+        ) as staging:
+            staged = Path(staging) / suffix if staging is not None else None
             for fragment in dataset.get_fragments():
                 path = Path(fragment.path)
                 if directory and not path.resolve().is_relative_to(
@@ -485,10 +510,20 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
                     if directory
                     else Path("data.parquet")
                 )
-                dest = local_path(staged, relative.as_posix())
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, dest)
-                ref = file_reference(staged, relative.as_posix())
+                if "_meta_data" in path.resolve().parts:
+                    raise ValidationError(
+                        "Cannot import snapshot metadata as data"
+                    )
+                if not skip_validation:
+                    # Dataset discovery can infer the schema from only one file.
+                    _ = fragment.physical_schema
+                if staged is None:
+                    ref = file_reference(path.parent, path.name)
+                else:
+                    dest = local_path(staged, relative.as_posix())
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, dest)
+                    ref = file_reference(staged, relative.as_posix())
                 ref["path"] = f"_data/{suffix}/{relative.as_posix()}"
                 values = ds.get_partition_keys(fragment.partition_expression)
                 partition_keys.update(values)
@@ -513,6 +548,8 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
                 directory_snapshot=directory,
                 **attributes,
             )
+            if staged is None:
+                return suffix
             staged.rename(target)
         try:
             published = store.publish(manifest, provenance=payload)

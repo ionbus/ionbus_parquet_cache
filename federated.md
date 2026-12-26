@@ -640,10 +640,11 @@ ID opens its manifest directly without consulting `latest`.
   `<ID>.parquet` filenames for that dataset. Exclude staging and
   trimmed files. Validate the selected manifest. Leave the ordinary
   registry entry and the pointer untouched.
-- The proposed `repair-cache --rebuild-latest` operation uses the
-  same scan, verifies referenced files and atomically replaces the pointer.
-  Use the same repair procedure for every cache. Report missing dependencies
-  before making changes.
+- `repair-cache CACHE DATASET --rebuild-latest` uses the same scan for
+  local datasets. Add `--non-dated` for a non-dated dataset. Verify the
+  newest manifest and all referenced files before atomically replacing a
+  missing, corrupt or stale pointer. Leave healthy pointers unchanged.
+  `--dry-run` performs verification without writing.
 - Scans require listing permission. If listing is unavailable, use a known
   ID or repair the pointer at the publisher. On S3 a 403 can mean denial or
   a missing object without list access. Report the ambiguity and do not scan.

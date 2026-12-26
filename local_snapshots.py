@@ -134,14 +134,20 @@ class LocalSnapshots:
         with staged_file(local_path(self.root, "latest")) as staged:
             staged.write_bytes(suffix.encode("ascii"))
 
-    def repair_latest(self) -> str:
-        """Restore the local pointer after verifying the newest snapshot."""
+    def repair_latest(self, *, dry_run: bool = False) -> str:
+        """Verify the newest snapshot and optionally restore its pointer."""
         self.check_layout()
         manifest = self.open(ignore_latest=True)
         for ref in manifest.references():
             self._verify(ref)
         suffix = manifest.header["suffix"]
-        self._set_latest(suffix)
+        # Preserve the reader grace clock if the pointer is already correct.
+        try:
+            current = self.latest()
+        except (SnapshotNotFoundError, ValidationError):
+            current = None
+        if not dry_run and current != suffix:
+            self._set_latest(suffix)
         return suffix
 
     def current_for_write(self) -> str | None:

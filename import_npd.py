@@ -15,6 +15,7 @@ from typing import Any
 import pyarrow.dataset as pds
 from ionbus_utils.logging_utils import logger
 
+from ionbus_parquet_cache import v2
 from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
@@ -25,15 +26,24 @@ from ionbus_parquet_cache.snapshot import generate_snapshot_suffix
 from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
 
 
-def import_npd_main(args: list[str] | None = None) -> int:
+def import_npd_main(
+    args: list[str] | None = None,
+    *,
+    dataset_cls: type[NonDatedParquetDataset] = NonDatedParquetDataset,
+) -> int:
     """
     Main entry point for importing an NPD snapshot.
 
     Returns:
         Exit code (0 for success, non-zero for errors).
     """
+    use_v2 = issubclass(dataset_cls, v2.NonDatedParquetDataset)
     parser = argparse.ArgumentParser(
-        prog="python -m ionbus_parquet_cache.import_npd",
+        prog=(
+            "import-npd"
+            if use_v2
+            else "python -m ionbus_parquet_cache.import_npd"
+        ),
         description=(
             "Import a parquet file or directory as a "
             "NonDatedParquetDataset snapshot."
@@ -62,7 +72,11 @@ def import_npd_main(args: list[str] | None = None) -> int:
     parser.add_argument(
         "--skip-validation",
         action="store_true",
-        help="Skip PyArrow dataset validation before copying",
+        help=(
+            "Skip per-file footer checks. The v2 schema is still required."
+            if use_v2
+            else "Skip PyArrow dataset validation before copying"
+        ),
     )
     parser.add_argument(
         "--info-file",
@@ -87,6 +101,7 @@ def import_npd_main(args: list[str] | None = None) -> int:
 
     try:
         return _run_import_npd(
+            dataset_cls=dataset_cls,
             cache_dir=parsed.cache_dir,
             name=parsed.name,
             source_path=parsed.source_path,
@@ -96,7 +111,7 @@ def import_npd_main(args: list[str] | None = None) -> int:
             provenance_file=parsed.provenance_file,
             verbose=parsed.verbose,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - report CLI errors
         logger.error(f"Error: {e}")
         return 1
 
@@ -110,9 +125,16 @@ def _run_import_npd(
     info_file: str | None,
     provenance_file: str | None,
     verbose: bool,
+    dataset_cls: type[NonDatedParquetDataset] = NonDatedParquetDataset,
 ) -> int:
     """Validate and import a parquet source into an NPD snapshot."""
     _validate_dataset_name(name)
+    use_v2 = issubclass(dataset_cls, v2.NonDatedParquetDataset)
+    if use_v2:
+        v2._local_root(cache_dir)
+        v2._local_root(source_path)
+        if ":" in name or name.casefold() in {"code", "yaml", "non-dated"}:
+            raise ValidationError(f"Reserved dataset name: {name}")
 
     if cache_dir.startswith("gs://"):
         logger.error(
@@ -126,7 +148,8 @@ def _run_import_npd(
         logger.error(f"Error: Cache directory not found: {cache_path}")
         return 1
 
-    check_legacy_cache(cache_path)
+    if not use_v2:
+        check_legacy_cache(cache_path)
     if _dpd_exists(cache_path, name):
         logger.error(
             f"Error: DPD '{name}' already exists in this cache. "
@@ -139,16 +162,19 @@ def _run_import_npd(
         return 1
 
     source = Path(source_path)
-    validation_error = _validate_source(
-        source,
-        skip_pyarrow_validation=skip_validation,
-    )
-    if validation_error is not None:
-        logger.error(f"Error: {validation_error}")
-        return 1
-
-    npd = NonDatedParquetDataset(cache_dir=cache_path, name=name)
-    current = npd._discover_current_suffix()
+    npd = dataset_cls(cache_dir=cache_path, name=name)
+    if use_v2:
+        if source.is_file() and source.suffix.lower() != ".parquet":
+            raise ValidationError(
+                f"Source file is not a parquet file: {source}"
+            )
+    else:
+        validation_error = _validate_source(
+            source, skip_pyarrow_validation=skip_validation
+        )
+        if validation_error is not None:
+            logger.error(f"Error: {validation_error}")
+            return 1
 
     info = None
     provenance = None
@@ -164,47 +190,40 @@ def _run_import_npd(
                 Path(provenance_file),
                 "--provenance-file",
             )
-        # Validate carry-forward and append-only rules before any write. The
-        # import path repeats this validation so the Python API has the same
-        # guarantees as the CLI.
-        npd._resolve_import_info(info)
-        npd._normalize_import_provenance(provenance)
     except (OSError, ValidationError, ValueError) as e:
         logger.error(f"Error: {e}")
         return 1
 
-    if dry_run:
-        suffix = _generate_valid_import_suffix(current)
-        destination = _snapshot_destination(npd, source, suffix)
-        logger.info(f"{name}: would import snapshot {suffix}")
-        logger.info(f"path: {destination}")
-        if verbose:
-            logger.info(f"source: {source}")
-            if skip_validation:
-                logger.info("validation: skipped PyArrow dataset validation")
-            if info_file:
-                logger.info(f"info-file: {info_file}")
-            if provenance_file:
-                logger.info(f"provenance-file: {provenance_file}")
-        return 0
-
-    try:
+    if use_v2:
         suffix = npd.import_snapshot(
             source,
             info=info,
             provenance=provenance,
+            dry_run=dry_run,
+            skip_validation=skip_validation,
         )
-    except SnapshotPublishError as e:
-        logger.error(f"Error: {e}")
-        return 1
-
-    destination = _snapshot_destination(npd, source, suffix)
-    logger.info(f"{name}: imported snapshot {suffix}")
+        destination = npd.npd_dir / "_data" / suffix
+        if source.is_file():
+            destination /= "data.parquet"
+    else:
+        if dry_run:
+            npd._resolve_import_info(info)
+            npd._normalize_import_provenance(provenance)
+            suffix = _generate_valid_import_suffix(
+                npd._discover_current_suffix()
+            )
+        else:
+            suffix = npd.import_snapshot(
+                source, info=info, provenance=provenance
+            )
+        destination = _snapshot_destination(npd, source, suffix)
+    action = "would import" if dry_run else "imported"
+    logger.info(f"{name}: {action} snapshot {suffix}")
     logger.info(f"path: {destination}")
     if verbose:
         logger.info(f"source: {source}")
         if skip_validation:
-            logger.info("validation: skipped PyArrow dataset validation")
+            logger.info("validation: skipped optional checks")
         if info_file:
             logger.info(f"info-file: {info_file}")
         if provenance_file:
@@ -267,7 +286,7 @@ def _validate_source(
         else:
             dataset = pds.dataset(source, format="parquet")
         _ = dataset.schema
-    except Exception as e:
+    except (OSError, ValueError, TypeError) as e:
         return f"Source is not a readable parquet dataset: {e}"
 
     return None
@@ -307,11 +326,16 @@ def _snapshot_destination(
     """Return the destination path for an imported NPD snapshot."""
     npd_dir = npd.npd_dir
     if isinstance(npd_dir, str):
-        raise ValueError("NPD destination must be a local path")
+        raise TypeError("NPD destination must be a local path")
 
     if source.is_dir():
         return npd_dir / f"{npd.name}_{suffix}"
     return npd_dir / f"{npd.name}_{suffix}.parquet"
+
+
+def v2_main() -> int:
+    """Installed command for local v2 imports."""
+    return import_npd_main(dataset_cls=v2.NonDatedParquetDataset)
 
 
 def main() -> None:

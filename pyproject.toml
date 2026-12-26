@@ -30,6 +30,8 @@ dependencies = [
 ]
 
 [project.scripts]
+import-npd = "ionbus_parquet_cache.import_npd:v2_main"
+repair-cache = "ionbus_parquet_cache.local_repair:main"
 yaml-create-datasets = "ionbus_parquet_cache.yaml_create_datasets:v2_main"
 update-cache = "ionbus_parquet_cache.update_datasets:v2_main"
 subset-cache = "ionbus_parquet_cache.local_subset:v2_main"
