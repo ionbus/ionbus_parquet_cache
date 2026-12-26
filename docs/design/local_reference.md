@@ -279,3 +279,43 @@ removes only data and provenance unique to the retired set. The first
 daily snapshot's data file survives because the second still uses it.
 Cleanup leaves unrelated files and existing orphans alone. An interrupted
 cleanup can leave orphan files.
+
+## Trim, undo and rollback
+
+Run these commands as the dataset's single writer. Each command previews
+by default. Add `--apply` to verify the source files again and publish
+a new snapshot. Use the ID printed by the applied command for later
+operations. The preview ID depends on the clock and can change.
+
+```bash
+cache=/tmp/ionbus-reference/market
+python -m ionbus_parquet_cache.local_restore trim "$cache" Daily_prices --before 2024-01-03
+```
+
+Trim excludes whole partitions ending before the cutoff. The example
+keeps January 3 and drops January 2 from the new inventory. A monthly
+partition overlapping the cutoff stays intact. The command skips a trim
+that changes nothing and refuses one that would remove every partition.
+
+After applying the trim, preview an undo using the trim ID you recorded.
+For example, if the applied ID was `1H4DW02`, run
+
+```bash
+python -m ionbus_parquet_cache.local_restore undo-trim "$cache" Daily_prices 1H4DW02
+```
+
+Undo requires that exact trim to still be current and the pre-trim
+snapshot to remain available. Keep it until you have checked the result.
+If another update has arrived, review those changes before choosing an
+explicit rollback. Rollback makes the selected snapshot's contents
+current, so later changes will be absent from the new snapshot.
+
+```bash
+python -m ionbus_parquet_cache.local_restore rollback "$cache" Daily_prices 1H4DW00
+```
+
+Use `--non-dated` for a non-dated rollback. All three operations reuse
+verified data files, copy any provenance to the new snapshot ID and
+publish `latest` last. Existing snapshots stay readable until cleanup.
+In `cache_history()`, `base_snapshot` identifies the previous current
+snapshot and `source_snapshot` identifies the source of the contents.

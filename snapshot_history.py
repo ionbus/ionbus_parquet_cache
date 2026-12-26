@@ -28,6 +28,7 @@ class SnapshotLineage:
     instrument_column: str | None = None
     instrument_scope: str = "unknown"
     instruments: list[str] | None = None
+    source_snapshot: str | None = None
 
 
 @dataclass
@@ -56,9 +57,10 @@ class CacheHistoryEntry:
     status: str = "ok"
     message: str | None = None
     provenance: SnapshotProvenanceRef | None = None
+    source_snapshot: str | None = None
 
     @classmethod
-    def from_metadata(cls, metadata: Any) -> "CacheHistoryEntry":
+    def from_metadata(cls, metadata: Any) -> CacheHistoryEntry:
         """Build a history entry from snapshot metadata."""
         lineage = getattr(metadata, "lineage", None)
         provenance = getattr(metadata, "provenance", None)
@@ -84,6 +86,7 @@ class CacheHistoryEntry:
         return cls(
             snapshot=metadata.suffix,
             operation=lineage.operation,
+            source_snapshot=getattr(lineage, "source_snapshot", None),
             base_snapshot=lineage.base_snapshot,
             first_snapshot_id=lineage.first_snapshot_id,
             requested_date_range=lineage.requested_date_range,
