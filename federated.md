@@ -28,45 +28,25 @@ publisher is offline. A cache can still operate without joining a federation.
 ## One responsible writer per dataset
 
 **Each dataset has exactly one responsible writer.** Writers may update
-different datasets in the same cache at the same time. The owner serializes
+different datasets in the same cache at the same time. Each writer serializes
 all changes to its dataset, including updates, imports, incoming syncs,
 cleanup, rename, trim, undo and pointer repair. Schedule these operations
 so they never overlap. The optional local update lock does not coordinate
 all these operations or protect remote destinations.
 
-### Ownership of pulled datasets
+### Independent caches
 
-The upstream writer publishes snapshots. A local replica follows that
-writer until the user explicitly takes ownership. A single cache can
-hold both replicas and locally maintained datasets.
+The single-writer rule is an operational responsibility. Every destination
+is an independent cache. A successful pull leaves ordinary writable datasets.
+Choose which process updates each dataset and coordinate local writes with
+incoming syncs. Review downloaded code before enabling local updates.
+Sync itself must never execute downloaded code.
 
-- By default, `sync-cache pull` creates a replica, including local pulls.
-  Use `--independent` on the first pull to create a writable copy instead.
-  Neither mode executes downloaded code during the transfer.
-- On the first replica pull from a site, record the upstream site ID, cache ID,
-  dataset kind and name in a local `_upstream.json` beside `latest` before
-  making the copy available. For a direct pull use the configured source
-  root instead of site and cache IDs. Keep credentials out of this file.
-  Never publish it, copy it from upstream or remove it through `--delete`.
-- For a moved local cache, use `relocate-source CACHE OLD_SOURCE NEW_SOURCE`.
-  Optionally select replica names with `--dataset`. Validate all selected
-  replicas following the old root and report blockers together before
-  changing any record. Source file tracking remains cache-wide.
-  Require a shared snapshot for each dataset and identical manifests for
-  every common ID. Update matching YAML and code tracking while retaining
-  the last synchronized checksums. The old root can be offline.
-  Relocation preserves replica protection and never advances `latest`.
-- Check ownership by destination path in the shared write code and before
-  loading source classes, cleaners or hooks. The registry alone cannot
-  protect a cache opened by path. Allow reads and repeat pulls from the
-  same source. Reject local updates, imports, trims, undo and renames.
-  A damaged ownership record must stop writes.
-- An explicit takeover stops following the source. Require review of
-  downloaded code before enabling local execution. A subsequent pull
-  must not silently claim an existing locally maintained dataset.
-- Open question for `sync-cache push`: should a new destination follow the
-  source by default? A push must never overwrite an existing ownership
-  record or silently convert a replica into an independent copy.
+Keep source locations and name mappings in the operator's sync YAML.
+Moving a source means editing that configuration or using a different
+command-line path. Reading, writing and repairing a dataset require no
+sync configuration or ownership record. The local directory gives the
+dataset its current name. A manifest records the name at publication.
 
 ## Recognizing the dataset format
 
@@ -92,8 +72,10 @@ the dataset's Parquet manifest and then `latest`.
 
 ## Converting a trusted 1.x cache
 
-Require at least `1.8.2.0` for 1.x tools used alongside v2 during migration.
-That release includes the layout guards. The stricter YAML key checks
+Keep 1.x tools on separate roots throughout migration. Use at least
+`1.8.2.0` for legacy caches. That release detects `latest` and name-prefixed
+manifests but can miss an ID-only v2 dataset when its pointer is absent.
+Never run 1.x cleanup or writers against a v2 root. The stricter YAML key checks
 begin in v2. Quote text keys that YAML would interpret as booleans,
 nulls, dates or decimals. For example, use `{"NO": Norway}` to preserve
 the country code. See the [local migration notes](docs/design/local_reference.md#convert-a-trusted-local-1x-cache).
@@ -108,8 +90,8 @@ convert-cache /data/cache-v1 /data/cache-v2 --all-snapshots
 1. Use a trusted source and a new destination root. Leave the source intact
    for rollback. By default convert the current snapshot of each dataset.
    Use `--dataset` to select names and `--all-snapshots` for retained history.
-   Preserve IDs and lineage,
-   including references to history outside the selection.
+   Preserve IDs and lineage, including references to history outside
+   the selection.
 2. Check metadata and provenance across the selection before copying data.
    Report unsupported fields together with the dataset kind, name and
    snapshot ID. Normalize paths and partition keys and copy shared files
@@ -267,7 +249,7 @@ ORDER BY name, site_id, cache_id;
 
 Keep both matches when two caches publish the same name. Use the full
 identity (site, cache, dataset kind, dataset name) to open a result.
-Matching names alone do not establish that the datasets are replicas.
+Matching names alone do not establish that datasets have the same history.
 Preserve existing cache priority rules for ordinary local lookups.
 
 ### Publishing a complete catalog
@@ -408,7 +390,7 @@ catalog refresh is needed. If the ID matches the reader's loaded snapshot,
 the freshness check ends here.
 
 For either dataset kind, resolve the ID to
-`_meta_data/<name>_<ID>.parquet` under the dataset root. Read only the
+`_meta_data/<ID>.parquet` under the dataset root. Read only the
 manifest for that ID in one complete request, then open the selected data
 files. A non-dated directory snapshot lists each file so even a static
 server can serve it.
@@ -425,18 +407,29 @@ and a non-dated import.
 
 ```text
 Daily_prices/
-    latest                                      # 1H4DW01
+    latest                                  # 1H4DW01
     _meta_data/
-        Daily_prices_1H4DW00.parquet
-        Daily_prices_1H4DW01.parquet
-    _provenance/Daily_prices_1H4DW01.json       # optional provenance
-    Date=2024-01-02/prices_1H4DW00.parquet      # reused data
-    Date=2024-01-03/prices_1H4DW01.parquet
+        1H4DW00.parquet
+        1H4DW01.parquet
+    _provenance/1H4DW01.json                # optional provenance
+    Date=2024-01-02/1H4DW00.parquet         # reused data
+    Date=2024-01-03/1H4DW01.parquet
 non-dated/calendar/
-    latest                                      # 1H4DW02
-    _meta_data/calendar_1H4DW02.parquet
-    _data/1H4DW02/calendar.parquet
+    latest                                  # 1H4DW02
+    _meta_data/1H4DW02.parquet
+    _data/1H4DW02/data.parquet
 ```
+
+Omit the dataset name from generated filenames. A dated partition can
+contain one file per writing snapshot or use a part number for multiple
+files. Preserve relative paths within imported directory trees. Converted
+files may keep their original basenames. Always use the manifest inventory
+to locate data, including files shared across snapshots.
+
+Renaming `Daily_prices` to `US_daily_prices` changes only the directory
+and any advertised listing. Resolve paths relative to the new directory.
+Keep existing manifests, provenance and data byte-for-byte identical.
+A subsequent local publication records `US_daily_prices` in its new manifest.
 
 Treat `_meta_data/` as a reserved directory. A manifest must never enter a
 data scan, including recursive scans, subset creation and orphan detection.
@@ -505,7 +498,9 @@ own Arrow schema describes the four columns above. Store the **dataset**
 schema separately in the JSON as Base64 of an Arrow IPC schema message.
 Preserve field and schema metadata, nullability, nested types, time zones,
 decimals and dictionaries. A reader must validate the version, kind, name
-and ID before using any paths. Reject unknown major versions clearly.
+and ID before using any paths. Validate the creation name as a legal
+dataset name without requiring equality with the directory name. Require
+the kind and ID to match the request. Reject unknown major versions clearly.
 
 Required fields for both kinds are `format_version`, `kind`, `name`, `suffix`,
 `schema_ipc_base64`, ordered `partition_columns`, `cache_start_date` and
@@ -620,7 +615,7 @@ Schema 1.0 uses three tags.
 Keep provenance separate so ordinary reads never fetch it. The dated
 [source hook](data_source.py) and [non-dated import](non_dated_dataset.py)
 accept a dictionary. An empty dictionary creates no sidecar. Version 2
-stores the entire dictionary in `_provenance/<name>_<ID>.json` using the same
+stores the entire dictionary in `_provenance/<ID>.json` using the same
 JSON conventions. Record its relative path, format, size and checksum in
 the manifest. Load the sidecar on demand with `read_provenance()`.
 
@@ -642,13 +637,13 @@ ID opens its manifest directly without consulting `latest`.
 
 - `ignore_latest=True` requests a read-only scan of `_meta_data/` for the
   greatest eligible ID, bypassing the cached default. Accept only exact
-  `<name>_<ID>.parquet` filenames for that dataset. Exclude staging and
+  `<ID>.parquet` filenames for that dataset. Exclude staging and
   trimmed files. Validate the selected manifest. Leave the ordinary
   registry entry and the pointer untouched.
 - The proposed `repair-cache --rebuild-latest` operation uses the
   same scan, verifies referenced files and atomically replaces the pointer.
-  Allow local pointer repair on a replica with a valid ownership record.
-  Keep the record intact. Report missing dependencies before making changes.
+  Use the same repair procedure for every cache. Report missing dependencies
+  before making changes.
 - Scans require listing permission. If listing is unavailable, use a known
   ID or repair the pointer at the publisher. On S3 a 403 can mean denial or
   a missing object without list access. Report the ambiguity and do not scan.
@@ -666,15 +661,21 @@ read must agree. Keep unpublished versions outside discovery paths.
 | Copy an older snapshot or restore identical files | Leave the pointer alone if the greatest ID is unchanged. |
 | Roll back published data | Publish the old contents under a new, greater ID. |
 | Undo a trim | Restore retained files and publish a new, greater ID referencing the restored contents. |
-| Rename or sync with `--rename` | Keep the ID. Rewrite manifest names, embedded dataset names and affected paths. Republish the listing. |
+| Rename or sync with a YAML name mapping | Keep the ID, pointer and snapshot files unchanged. Republish the listing if advertised. |
 
 A trim removes older partitions from the current dataset. For example,
 snapshot A contains January and February. Trim publishes B with February
-only. Undo publishes C with both months again, so a replica at B sees C on
+only. Undo publishes C with both months again, so a cache at B sees C on
 its next sync. Use a command in place of the 1.x script that deletes B.
 Verify the required files still exist before publishing. If the dataset
 has advanced since B, require an explicit restore plan to avoid discarding
 later updates. Leave existing snapshots intact until normal cleanup.
+
+Use one publication path for trim, undo and rollback. Verify the inventory
+to be published. If the source snapshot has provenance, copy its payload
+to `_provenance/<new-ID>.json` and regenerate the reference. Record the
+operation, the source snapshot ID and the prior current ID in lineage.
+Keep the original snapshot and its provenance unchanged.
 
 ### Publication and reads
 
@@ -692,10 +693,20 @@ later updates. Leave existing snapshots intact until normal cleanup.
    `is_update_available()` reports whether the published ID is newer
    without switching snapshots. `refresh()` switches to a different ID
    and invalidates cached reads only when the ID changes.
-5. Cleanup and sync with `--delete` must protect retained manifests, referenced
-   data, associated sidecars and the pointer. The cache owner sets retention.
-   Measure a reader grace period from replacement time so long-lived
-   snapshots stay readable after they are superseded.
+
+### Retention and deletion
+
+Use one shared function for cleanup, trim and sync with `--delete` to
+compute the files in use. Validate every retained manifest and collect
+its path, all referenced data files, provenance and artifacts, plus
+`latest`. Include files protected by the reader grace period. Stop before
+deletion if any manifest needed for the decision is missing or unreadable.
+Never infer that a file is unused from the ID in its filename.
+
+Apply the cache's retention policy and measure the reader grace period
+from replacement time. Only remove files outside the protected set and
+inside the requested scope. Preserve unrelated datasets, configuration,
+code and operator files. Show the proposed deletions in a dry run.
 
 ## HTTP(S) first, S3 next
 
@@ -726,10 +737,27 @@ cache lifetimes within the site's access policy.
 
 ### Listing access and sync options
 
-An ordinary whole-cache pull warns and skips locally owned destination
-datasets and incomplete source replicas missing `latest`. Continue with
-the other datasets. When explicitly named, report these cases as errors.
-If every dataset is skipped, leave shared YAML and code unchanged.
+Simple transfers take source and destination on the command line. Use
+a reusable YAML file for dataset selection and renaming.
+
+```yaml
+source_cache: /data/market
+dest_cache: /local/combined
+datasets:
+  Daily_prices:
+    dest_name: US_daily_prices
+  Daily_volume:
+    dest_name: US_daily_volume
+include_yaml: true
+include_code: true
+```
+
+Resolve relative roots against the YAML file's directory. An omitted
+`dest_name` keeps the source name. Validate all names, reject duplicate
+destinations and overlapping roots, and resolve all selected snapshots
+before changing the destination. A missing or malformed source pointer
+stops a default pull. An explicit history request can select a known ID.
+A dry run reports the proposed changes and conflicts without writing.
 
 **Recommend listing access where practical. It is optional for readers.**
 Test sites with directory indexes disabled and S3 identities without list
@@ -742,25 +770,43 @@ the dataset's `_meta_data/` directory. If listing is unavailable, report
 that a full-history pull cannot be completed. Users can still read or pull
 the latest snapshot or any known retained ID.
 
-**Include `yaml/` and `code/` by default when present.** Document this
-migration change because 1.x skipped both directories. Preserve
-destination-owned files under both directories during `--delete`. Track the
-source and last synced checksum for each file in a destination-local
-`_sync_sources.json`. In replica-only caches replace unmodified copies
-from the same source. If any destination dataset is locally owned, preserve
-existing code and YAML across the cache and warn about upstream changes.
-Use `--update-code` after review to permit replacing unmodified tracked
-copies in both directories. Keep conflicting local files even with this
-flag and continue syncing datasets.
-Allow independent
-`--no-yaml` and `--no-code` options on sync, including push. Skipping a
-directory leaves existing destination files alone even with `--delete`.
-These options affect standalone files only. They do not rewrite snapshot
-metadata or remove files already hosted. Copying or browsing source files
-must never execute them. Review both directories before publishing.
+### Sync conflicts and verification
 
-If a pull cannot enumerate source files, report the limitation and
-continue the dataset pull. Direct reads never require these directories.
+Preflight the entire selection before writing. Report conflicts together.
+Apply the same rules to push and pull. Keep the following options independent.
+
+- `--verify` rechecks the selected files on both sides. By default trust
+  immutable data and provenance with matching relative paths and sizes.
+  Always compare manifests for a shared ID, even when their sizes match.
+  Check new copies against their expected size and checksum.
+- `--force` explicitly chooses the source when a conflict can be resolved
+  safely. It cannot bypass validation, overwrite a retained immutable
+  snapshot or invalidate a file needed by another snapshot. Stop if safe
+  resolution requires a new snapshot or a separate destination.
+- `--delete` authorizes only the planned removals within the selected
+  scope, subject to the shared retention check. Neither force nor deletion
+  implies the other. Accept both only as explicit command-line options.
+
+| Situation | Default action |
+| --- | --- |
+| Missing destination file | Copy and verify it. |
+| Existing data or provenance differs in size, or verification finds a mismatch | Stop. |
+| Same snapshot ID with different manifest bytes | Stop. Preserve both histories. |
+| Normal sync to a destination with a newer snapshot | Stop. Never roll back `latest` silently. |
+| Explicit historical snapshot | Copy missing files and keep the greatest eligible ID selected. |
+| Existing code or YAML differs | Stop. Review before replacing it with `--force`. |
+
+A forced sync to a newer destination may add older history but cannot
+move the pointer backward. To make older contents current, publish a new
+snapshot through the rollback operation.
+
+Include `yaml/` and `code/` by default when present. These directories
+are cache-wide even when selecting a single dataset. Compare their contents
+because names and sizes cannot establish equality for mutable files.
+Support `--no-yaml` and `--no-code` on push and pull. Excluded directories
+stay untouched even with `--delete`. These options do not rewrite metadata.
+If a remote site cannot enumerate these optional directories, report that
+limitation and continue the data transfer. Direct reads never require them.
 
 ### Remote downloads in 2.0
 
@@ -780,16 +826,13 @@ HTTP(S) access and pulls require no web server write API.
    Include reused files regardless of filename suffix. Verify size and
    checksum for newly copied files before publication. Trust existing
    immutable files with matching dataset-relative paths and sizes, even
-   when the incoming manifest is new. Use the local inventory for an
-   existing snapshot. Use `--verify` to recheck the selected manifests
-   and referenced files on both sides. Mutable YAML and code still need
-   content checks to detect edits.
-4. Publish the unchanged manifest and switch `latest` last.
-   Keep the greatest eligible destination ID even when pulling older history.
-   A failed pull leaves the previous default readable. A retry from the
-   recorded source may finish a missing or stale replica pointer with the
-   same or a newer snapshot, without fetching full history. A downloaded cache
-   supports offline reads even if it lacks local update settings.
+   when the incoming manifest is new. Compare shared manifests and apply
+   the same conflict and verification rules as local sync.
+4. Publish the unchanged manifest and switch `latest` last. Keep the greatest
+   eligible destination ID even when pulling older history. A failed pull
+   leaves the previous default readable. A retry may finish a missing or
+   stale destination pointer after validating the incoming snapshot and
+   checking for conflicts. A downloaded cache supports offline reads.
 
 ## Optional dependencies
 
@@ -901,17 +944,18 @@ entries pointing elsewhere cannot receive the original endpoint's credentials.
 
 ## Implementation plan
 
-Release the 1.x data-loss fixes before converting production caches.
-Include `layout_guard.py` and its 1.x writer and maintenance checks in
-the final 1.x release. Verify that cleanup refuses a v2 cache before
-generating a deletion script, even when a manifest lacks a `latest` file.
-Keep 1.x available for users who still depend on remote storage.
+Prioritize 2.0.0.0 through RC1, RC2 and production. The 1.x data-loss
+fixes shipped in 1.8.2.0. Keep legacy and v2 roots separate. Update the
+guard on the development branch alongside the new filename format.
 
 ### RC1 — Local caches and new formats (`2.0.0.0rc1`)
 
-1. **Freeze the formats.** Create local reference files for dated, bucketed
-   and non-dated datasets, JSON extensions, provenance and the DuckDB
-   site catalog. Test the minimum and current DuckDB versions.
+1. **Freeze the formats.** Switch to ID-only manifest and provenance
+   filenames. Remove ownership records, takeover, relocation and the
+   source checksum ledger from the development implementation. Update
+   reference files for dated, bucketed and non-dated datasets, JSON
+   extensions, provenance and the DuckDB site catalog.
+   Test the minimum and current DuckDB versions.
 2. **Build the local core.** Implement manifests, `latest`, recovery and
    repair through a storage interface with a filesystem implementation.
    Interrupt publication at each step. Verify that ordinary reads require
@@ -920,8 +964,11 @@ Keep 1.x available for users who still depend on remote storage.
    on local copies. Compare rows, schemas, IDs, partitions and lineage.
    Update a converted daily dataset twice and check for duplicates.
 4. **Update local tools.** Cover local sync and preview, cleanup, trim and
-   undo, rename, imports and subsets. Exercise replica protection, shared
-   files, filtered cleanup and `--delete`. Publish and read a local catalog.
+   undo, rename, imports and subsets. Implement YAML sync mappings,
+   conflict preflight and the shared retention and republication helpers.
+   Route YAML updates and subsets through the v2 dataset class and publisher.
+   Exercise shared files, filtered cleanup and `--delete`. Publish and
+   read a local catalog.
    Confirm that only the converter loads pickles.
 
 Publish RC1 for testing with copies of real local caches. Verify
@@ -948,13 +995,25 @@ remote clients.
    in clean environments. Publish the backend test matrix, identifying any
    unverified live services. Include migration, pinning and rollback guidance.
 
+### After 2.0 — 1.8.3.0 compatibility patch
+
+Backport the updated layout guard to 1.x. Recognize both name-prefixed
+and ID-only v2 manifests without `latest`. Test both dataset kinds and
+verify that legacy cleanup stops before generating deletion scripts.
+
 ## Acceptance tests
 
-Pull a replica and repeat the pull from the same source. Verify that an
-update by path stops before loading any source code. Test a damaged
-ownership record, a conflicting upstream and a pull after takeover.
-Verify an independent copy can be updated and that neither sync nor
-cleanup propagates or deletes a replica's local ownership record.
+Repeat a YAML sync with renamed datasets. Verify that local lookup uses
+the new name, historical manifests retain their creation names and a
+local update publishes under the new name. Move the source and change
+only the YAML path. Check that sync never executes downloaded code.
+
+Verify a same-size manifest conflict, a newer destination and a differing
+YAML file each stop the whole sync before writes. Test historical pulls
+and the independent effects of `--force`, `--verify` and `--delete`.
+Protect files shared by retained snapshots even under force. Corrupt a
+manifest and confirm cleanup and deletion stop. Trim and undo a snapshot
+with provenance and verify both lineage and sidecar references.
 
 Check missing and corrupt pointers on every backend. An ordinary open
 fails. A recovery scan works only with listing access and leaves the
