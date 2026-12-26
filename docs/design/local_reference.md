@@ -143,8 +143,8 @@ A manifest stays pinned to its ID. Call `open()` again to resolve the
 current pointer. An explicit ID bypasses the pointer. For recovery,
 `open(ignore_latest=True)` scans for the newest manifest without making
 changes. `LocalSnapshots.repair_latest()` verifies the newest manifest,
-its files and provenance before replacing the local pointer. It also
-works on replicas with valid ownership records and leaves them read-only.
+its files and provenance before replacing the local pointer. The same
+procedure works for local updates and downloaded snapshots.
 
 The [manifest](../../snapshot_manifest.py) stores the dataset schema as
 Arrow IPC and the inventory as Parquet. The local publisher expects
@@ -159,7 +159,7 @@ Run the format and recovery tests independently with
 python -m pytest tests/test_local_snapshots.py tests/test_site_catalog.py tests/test_v2_datasets.py tests/test_convert_cache.py -q
 ```
 
-## Local sync and ownership
+## Local sync
 
 Use the v2 module directly during RC1 development. The installed 1.x sync
 command still targets the older layout. The examples below assume the
@@ -171,90 +171,59 @@ python -m ionbus_parquet_cache.local_sync pull /tmp/ionbus-reference/market /tmp
 python -m ionbus_parquet_cache.local_sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy --dataset Daily_prices --all-snapshots
 ```
 
-A pull records the source root, dataset kind and name in a destination-only
-`_upstream.json`. Repeat the pull from the same source to refresh the
-replica. A copy of a replica follows its immediate source. To retrieve
-a known snapshot use `--dataset Daily_prices --snapshot 1H4DW00`.
-The destination keeps its newest snapshot selected.
+Push and pull both use source first and destination second. Each cache
+is independently writable. Schedule exactly one writer per dataset and
+coordinate incoming transfers with updates. Sync does not execute code.
+Review downloaded configuration and code before running local updates.
 
-An ordinary whole-cache pull warns and skips datasets owned locally at
-the destination. It also skips upstream replicas whose first pull has
-yet to publish `latest`. Other datasets continue to sync. Explicitly
-requesting either with `--dataset` reports an error. If the pull skips
-every dataset, it leaves the shared YAML and code directories alone.
+For a known snapshot use `--dataset Daily_prices --snapshot 1H4DW00`.
+Historical pulls preserve a newer destination pointer. Retry a transfer
+interrupted before `latest` with the same or a newer snapshot. For a
+damaged pointer use the repair procedure above.
 
-If a pull stops after copying a manifest but before updating `latest`,
-retry the ordinary pull from the recorded source. This also works after
-the source publishes a newer snapshot. To recover offline, run
-`repair_latest()` on the local replica. Repair the pointer first if
-you only want to pull older history.
+### Repeat a transfer with different local names
 
-A first pull with `--independent` creates a writable copy. A push also
-leaves a new destination independently writable. Neither operation can
-replace an existing replica's ownership. Both directions copy cache-wide
-`yaml/` and `code/` by default, including when selecting a single dataset.
-Use `--no-yaml` and `--no-code` to skip them. The destination keeps each
-file's source identity and last synchronized checksum in `_sync_sources.json`
-at the cache root. In a replica-only cache, sync replaces unmodified
-copies. If any destination dataset is locally owned, including after
-takeover or an independent pull, sync warns and keeps existing code and
-YAML even when syncing a different dataset. New files still transfer.
-Review upstream changes before using `--update-code` on pull or push to
-allow replacement of unmodified copies in both directories. Local edits
-and differing untracked files remain protected with that flag. Use
-`--no-code` or `--no-yaml` to exclude a directory entirely.
-On older replicas, matching copies establish the initial checksum.
-Preview prints metadata and provenance, so review its output before sharing it.
+Save the following as `/tmp/market-sync.yaml`. Relative roots resolve
+from the directory containing the YAML file. An empty mapping keeps the
+source name. Omitting `datasets` selects the whole cache.
 
-Snapshot files are immutable. By default, pull and push trust a matching
-dataset-relative path and file size on both sides. Sync uses the local
-manifest for an existing snapshot and skips hashing reused data and
-provenance even when a new snapshot references them for the first time.
-It verifies new copies and stops on size mismatches. Mutable YAML and
-code files still use checksums to detect edits.
-
-Use `--verify` periodically or when you suspect corruption. It compares
-the selected manifests and checksums their referenced files on both
-sides. The default check can miss changed contents of the same size.
-Add `--all-snapshots` to verify the full retained source history.
-
-### Follow a moved source
-
-If a share moves or mounts under a new path, use `relocate-source` with
-the replica cache, the old source root recorded in `_upstream.json` and
-the new source root, in that order. The old root can be offline. For
-example, after moving the reference cache to `/mnt/market`, run
-
-```bash
-python -m ionbus_parquet_cache.local_sync relocate-source /tmp/ionbus-copy /tmp/ionbus-reference/market /mnt/market --dry-run
-python -m ionbus_parquet_cache.local_sync relocate-source /tmp/ionbus-copy /tmp/ionbus-reference/market /mnt/market
-python -m ionbus_parquet_cache.local_sync pull /mnt/market /tmp/ionbus-copy
+```yaml
+source_cache: ionbus-reference/market
+dest_cache: combined
+datasets:
+  Daily_prices: {dest_name: US_daily_prices}
+  calendar: {}
+include_yaml: true
+include_code: false
 ```
 
-Choose a trusted replacement source. By default the command checks every
-replica following the old root. If the source retired some datasets, add
-`--dataset Daily_prices Quotes` to both relocation commands to move only
-those named replicas. Unselected replicas keep their recorded source.
-Each selected replica needs at least one shared snapshot ID and matching
-manifests for every shared ID. The command reports blocking datasets
-together before changing any records.
-
-Relocation updates the matching ownership records and the source identity
-for tracked YAML and code files. This tracking is cache-wide even with
-`--dataset`. Relocation leaves local edits, snapshots,
-`latest` and other sources alone. Each record is replaced atomically.
-If interrupted, rerun the same command to finish the remaining records
-before pulling. The subsequent pull fetches any newer data.
-
-### Take ownership
-
-To stop following a source, first review the downloaded configuration and
-code. Local updates can execute that code after takeover. The following
-command detaches the named dataset without modifying its snapshot.
-
 ```bash
-python -m ionbus_parquet_cache.local_sync take-ownership /tmp/ionbus-copy Daily_prices
+python -m ionbus_parquet_cache.local_sync pull --config /tmp/market-sync.yaml --dry-run
+python -m ionbus_parquet_cache.local_sync pull --config /tmp/market-sync.yaml
 ```
 
-For a non-dated dataset add `--kind non-dated`. Local sync currently
-preserves destination history and does not implement deletion or renaming.
+If the source moves, edit `source_cache` and rerun the command. The
+destination needs no ownership record or sync configuration for reads.
+Changing a mapping selects a new destination and leaves the previous one
+intact. Manifest bytes and creation names survive the transfer.
+
+### Review conflicts before writing
+
+Preflight checks the selection before copying any files. A normal sync
+stops if the destination is newer. A shared snapshot ID must have identical
+manifest bytes. Sync checks the selected IDs and the current destination
+ID when available at the source. Use `--all-snapshots` for full history.
+
+Existing immutable data and provenance with matching relative paths and
+sizes skip hashing. New copies are verified. Use `--verify` to checksum
+selected files on both sides and detect same-size corruption.
+
+Sync includes cache-wide `yaml/` and `code/` by default and compares
+their contents. Use `--no-yaml` or `--no-code` to exclude either directory.
+Differences stop the transfer. Review them before supplying `--force`,
+which can overwrite local edits in both directories. This flag is available
+only on the command line. It can restore damaged files when the source
+agrees with every retained reference and can add older history to a newer
+cache. It never replaces a conflicting manifest, rolls back `latest` or
+deletes files. Use `--dry-run` to preview changes. The preview includes
+metadata and provenance, so review it before sharing.

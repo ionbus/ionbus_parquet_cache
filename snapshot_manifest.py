@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -171,6 +172,12 @@ class Manifest:
         result = cls(header, schema, inventory)
         result.validate()
         return result
+
+    def references(self) -> Iterator[dict]:
+        """Yield every data and provenance reference in this snapshot."""
+        yield from self.inventory.to_pylist()
+        if self.header.get("provenance"):
+            yield self.header["provenance"]
 
     def validate(self) -> None:
         h = self.header

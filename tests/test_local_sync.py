@@ -1,7 +1,6 @@
-"""Local replica ownership and snapshot transfer tests."""
+"""Independent local snapshot transfers and conflict preflight."""
 
 import shutil
-from pathlib import Path
 
 import pytest
 
@@ -9,12 +8,8 @@ from ionbus_parquet_cache import local_sync, v2
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     build_reference_cache,
 )
-from ionbus_parquet_cache.exceptions import (
-    SnapshotPublishError,
-    SyncError,
-    ValidationError,
-)
-from ionbus_parquet_cache.local_sync import sync_local, take_ownership
+from ionbus_parquet_cache.exceptions import SyncError
+from ionbus_parquet_cache.local_sync import sync_local
 
 NAME = "Daily_prices"
 FIRST = "1H4DW00"
@@ -35,7 +30,7 @@ def source(tmp_path):
     return cache
 
 
-def test_pull_and_takeover(source, tmp_path):
+def test_pull_and_move_source(source, tmp_path):
     dest = tmp_path / "dest"
     sync_local(source, dest)
     prices = v2.DatedParquetDataset.open(dest, NAME)
@@ -50,25 +45,15 @@ def test_pull_and_takeover(source, tmp_path):
     manifest = f"{NAME}/_meta_data/{LAST}.parquet"
     assert (dest / manifest).read_bytes() == (source / manifest).read_bytes()
     assert not (dest / manifest.replace(LAST, FIRST)).exists()
-    with pytest.raises(SnapshotPublishError):
-        prices.create_source_from_metadata()
-    with pytest.raises(SnapshotPublishError):
-        prices.update(None)
+    assert not list(dest.rglob("_upstream.json"))
+    assert not (dest / "_sync_sources.json").exists()
     assert sync_local(source, dest) == []
-    other = tmp_path / "other"
-    shutil.copytree(source, other)
-    with pytest.raises(SyncError):
-        sync_local(other, dest)
-    with pytest.raises(SyncError):
-        sync_local(source, dest, mode="push")
-    take_ownership(dest, NAME)
-    assert not (dest / NAME / "_upstream.json").exists()
-    with pytest.raises(SyncError, match="locally owned"):
-        sync_local(source, dest, datasets=[NAME])
-    assert (dest / "Quotes/_upstream.json").exists()
+    moved = source.rename(tmp_path / "moved")
+    assert sync_local(moved, dest) == []
+    assert sync_local(moved, dest, mode="push") == []
 
 
-def test_push_does_not_propagate_ownership(source, tmp_path):
+def test_push_all_snapshots(source, tmp_path):
     replica = tmp_path / "replica"
     dest = tmp_path / "independent"
     sync_local(source, replica, all_snapshots=True)
@@ -92,19 +77,15 @@ def test_history_never_rolls_pointer_back(source, tmp_path):
     assert not (dest / "Quotes").exists()
 
 
-def test_independent_and_opt_out(source, tmp_path):
+def test_source_file_opt_out(source, tmp_path):
     dest = tmp_path / "dest"
-    sync_local(
-        source, dest, independent=True, include_code=False, include_yaml=False
-    )
+    sync_local(source, dest, include_code=False, include_yaml=False)
     assert not list(dest.rglob("_upstream.json"))
     assert not (dest / "yaml").exists()
     assert not (dest / "code").exists()
-    with pytest.raises(SyncError):
-        sync_local(source, dest, independent=True)
 
 
-def test_dry_run_and_conflict(source, tmp_path, capsys, caplog):
+def test_dry_run_and_conflict(source, tmp_path, capsys):
     dest = tmp_path / "dest"
     sync_local(source, dest, dry_run=True)
     assert not dest.exists()
@@ -117,22 +98,10 @@ def test_dry_run_and_conflict(source, tmp_path, capsys, caplog):
     (dest / "code").mkdir(parents=True)
     local = dest / "code/source.py"
     local.write_text("local")
-    sync_local(source, dest)
-    assert local.read_text() == "local"
-    assert "source.py" in caplog.text
-    assert (dest / NAME / "latest").exists()
-
-
-def test_bad_owner_fails_closed(source, tmp_path):
-    dest = tmp_path / "dest"
-    sync_local(source, dest)
-    path = dest / NAME / "_upstream.json"
-    path.write_text("{")
-    with pytest.raises(ValidationError):
+    with pytest.raises(SyncError, match="source.py"):
         sync_local(source, dest)
-    with pytest.raises(ValidationError):
-        take_ownership(dest, NAME)
-    assert path.exists()
+    assert local.read_text() == "local"
+    assert not (dest / NAME).exists()
 
 
 def test_interrupt_and_retry(source, tmp_path, monkeypatch):
@@ -164,39 +133,6 @@ def test_corrupt_data_and_overlapping_roots(source, tmp_path):
     with pytest.raises(SyncError, match="checksum"):
         sync_local(source, dest)
     assert not dest.exists()
-
-
-@pytest.mark.parametrize("relative", ["yaml/source.yaml", "code/source.py"])
-@pytest.mark.parametrize("edited", [True, False])
-def test_sync_source_changes(source, tmp_path, caplog, relative, edited):
-    dest = tmp_path / "dest"
-    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
-    local = dest / relative
-    if edited:
-        local.write_text("mine")
-    original = local.read_bytes()
-    (source / relative).write_text("upstream")
-    record = dest / "_sync_sources.json"
-    before = record.read_bytes()
-    preview = sync_local(source, dest, datasets=[NAME], dry_run=True)
-    assert (local in preview) == (not edited)
-    assert local.read_bytes() == original
-    assert record.read_bytes() == before
-    caplog.clear()
-    assert sync_local(source, dest, datasets=[NAME]) == preview
-    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
-    assert (relative in caplog.text) == edited
-    assert local.read_text() == ("mine" if edited else "upstream")
-    assert sync_local(source, dest, datasets=[NAME]) == []
-
-
-def test_source_opt_out_preserves_tracking(source, tmp_path):
-    dest = tmp_path / "dest"
-    sync_local(source, dest)
-    (source / "yaml/source.yaml").write_text("changed")
-    assert sync_local(source, dest, include_yaml=False) == []
-    sync_local(source, dest)
-    assert (dest / "yaml/source.yaml").read_text() == "changed"
 
 
 @pytest.mark.parametrize("corrupt_source", [True, False])
@@ -246,140 +182,6 @@ def _files(root):
         for p in root.rglob("*")
         if p.is_file()
     }
-
-
-def test_relocate_cache_and_sources(
-    source, tmp_path, monkeypatch, capsys, caplog
-):
-    dest = tmp_path / "replica"
-    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
-    sync_local(source, dest, datasets=["calendar"])
-    (dest / "code/source.py").write_text("local edit")
-    moved = source.rename(tmp_path / "moved")
-    (moved / "yaml/source.yaml").write_text("new yaml")
-    (moved / "code/source.py").write_text("upstream edit")
-    before = _files(dest)
-    with pytest.raises(SyncError, match="another source"):
-        sync_local(moved, dest, datasets=[NAME])
-    argv = [
-        "local_sync",
-        "relocate-source",
-        str(dest),
-        str(source),
-        str(moved),
-    ]
-    monkeypatch.setattr("sys.argv", argv + ["--dry-run"])
-    local_sync.main()
-    output = capsys.readouterr().out
-    assert FIRST in output and "calendar" in output
-    assert _files(dest) == before
-    monkeypatch.setattr("sys.argv", argv)
-    local_sync.main()
-    after = _files(dest)
-    assert after.keys() == before.keys()
-    assert {str(p) for p in before if before[p] != after[p]} == {
-        "_sync_sources.json",
-        f"{NAME}/_upstream.json",
-        "non-dated/calendar/_upstream.json",
-    }
-    prices = v2.DatedParquetDataset.open(dest, NAME)
-    assert prices.current_suffix == FIRST
-    with pytest.raises(SnapshotPublishError, match="replica"):
-        prices.update(None)
-    sync_local(moved, dest, datasets=[NAME, "calendar"])
-    assert prices.refresh() and prices.current_suffix == LAST
-    assert (dest / "yaml/source.yaml").read_text() == "new yaml"
-    assert (dest / "code/source.py").read_text() == "local edit"
-    assert "source.py" in caplog.text
-
-
-@pytest.mark.parametrize(
-    "reason", ["missing", "disjoint", "conflict", "invalid_record"]
-)
-def test_relocation_validates_before_writing(source, tmp_path, reason):
-    dest = tmp_path / "replica"
-    sync_local(source, dest, all_snapshots=True)
-    new = tmp_path / "new"
-    shutil.copytree(source, new)
-    if reason == "missing":
-        (new / "non-dated/calendar").rename(new / "other")
-    elif reason == "disjoint":
-        (dest / NAME / "_meta_data" / f"{FIRST}.parquet").unlink()
-        (new / NAME / "_meta_data" / f"{LAST}.parquet").unlink()
-        (new / NAME / "latest").write_text(FIRST)
-    elif reason == "conflict":
-        # The latest snapshot still matches, but an older shared ID diverged.
-        (new / NAME / "_meta_data" / f"{FIRST}.parquet").write_bytes(
-            b"changed"
-        )
-    else:
-        (dest / "_sync_sources.json").write_text("{")
-    before = _files(dest)
-    with pytest.raises(SyncError):
-        local_sync.relocate_source(dest, source, new)
-    assert _files(dest) == before
-
-
-def test_relocation_only_changes_matching_replicas(source, tmp_path):
-    dest = tmp_path / "replica"
-    other = tmp_path / "other"
-    shutil.copytree(source, other)
-    sync_local(source, dest, datasets=[NAME], include_code=False)
-    sync_local(other, dest, datasets=["Quotes"], include_yaml=False)
-    sync_local(other, dest, datasets=["calendar"], independent=True)
-    before = _files(dest)
-    moved = source.rename(tmp_path / "moved")
-    paths = local_sync.relocate_source(dest, source, moved)
-    assert set(paths) == {
-        dest / NAME / "_upstream.json",
-        dest / "_sync_sources.json",
-    }
-    assert (
-        _files(dest)[Path("Quotes/_upstream.json")]
-        == before[Path("Quotes/_upstream.json")]
-    )
-    assert not (dest / "non-dated/calendar/_upstream.json").exists()
-    (other / "code/source.py").write_text("from other")
-    sync_local(
-        other, dest, datasets=["Quotes"], include_yaml=False, update_code=True
-    )
-    assert (dest / "code/source.py").read_text() == "from other"
-    with pytest.raises(SyncError, match="No replicas"):
-        local_sync.relocate_source(dest, source, moved)
-
-
-def test_relocation_rejects_overlap_and_cycle(source, tmp_path):
-    dest = tmp_path / "replica"
-    child = tmp_path / "child"
-    sync_local(source, dest)
-    sync_local(dest, child)
-    before = _files(dest)
-    for new in [dest, dest / NAME, source, child]:
-        with pytest.raises(SyncError):
-            local_sync.relocate_source(dest, source, new)
-    assert _files(dest) == before
-
-
-def test_interrupted_relocation_resumes(source, tmp_path, monkeypatch):
-    dest = tmp_path / "replica"
-    sync_local(source, dest)
-    moved = source.rename(tmp_path / "moved")
-    replace = local_sync.os.replace
-
-    def interrupt(path, target):
-        if target == dest / "non-dated/calendar/_upstream.json":
-            raise OSError("interrupted")
-        replace(path, target)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(local_sync.os, "replace", interrupt)
-        with pytest.raises(OSError, match="interrupted"):
-            local_sync.relocate_source(dest, source, moved)
-    assert not list(dest.rglob("*.tmp"))
-    assert local_sync.relocate_source(dest, source, moved) == [
-        dest / "non-dated/calendar/_upstream.json"
-    ]
-    assert sync_local(moved, dest) == []
 
 
 @pytest.mark.parametrize("mode", ["pull", "push"])
@@ -438,60 +240,6 @@ def test_sync_trusts_matching_file_without_prior_manifest(source, tmp_path):
         sync_local(source, dest, mode="push", datasets=[NAME], verify=True)
 
 
-@pytest.mark.parametrize("independent", [False, True])
-def test_protect_shared_source_files(
-    source, tmp_path, caplog, monkeypatch, independent
-):
-    dest = tmp_path / "replica"
-    if independent:
-        sync_local(source, dest, datasets=["calendar"], independent=True)
-    else:
-        sync_local(source, dest, datasets=["Quotes"])
-        take_ownership(dest, "Quotes")
-    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
-    shared = ["code/source.py", "yaml/source.yaml"]
-    old = {path: (dest / path).read_bytes() for path in shared}
-    for path in shared:
-        (source / path).write_text("upstream")
-    tracking = dest / "_sync_sources.json"
-    before = tracking.read_bytes()
-    sync_local(source, dest, datasets=[NAME])
-    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
-    assert tracking.read_bytes() == before
-    for path in shared:
-        assert (dest / path).read_bytes() == old[path]
-        assert path in caplog.text
-    assert "--update-code" in caplog.text
-    preview = sync_local(
-        source, dest, datasets=[NAME], update_code=True, dry_run=True
-    )
-    assert all(dest / path in preview for path in shared)
-    assert tracking.read_bytes() == before
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "local_sync",
-            "pull",
-            str(source),
-            str(dest),
-            "--dataset",
-            NAME,
-            "--update-code",
-        ],
-    )
-    local_sync.main()
-    for path in shared:
-        assert (dest / path).read_text() == "upstream"
-    (dest / shared[0]).write_text("local edit")
-    for path in shared:
-        (source / path).write_text("next upstream")
-    sync_local(
-        source, dest, datasets=[NAME], update_code=True, include_yaml=False
-    )
-    assert (dest / shared[0]).read_text() == "local edit"
-    assert (dest / shared[1]).read_text() == "upstream"
-
-
 @pytest.mark.parametrize("first_pull", [True, False])
 def test_retry_after_interrupted_pointer_and_new_snapshot(
     tmp_path, monkeypatch, first_pull
@@ -522,144 +270,195 @@ def test_retry_after_interrupted_pointer_and_new_snapshot(
         assert replica.latest() == FIRST
     next_id = "1H4DW02"
     upstream.publish(daily(upstream, next_id))
-    other = tmp_path / "other"
-    shutil.copytree(source, other)
     before = _files(dest)
-    with pytest.raises(SyncError, match="another source"):
-        sync_local(other, dest)
     assert pointer in sync_local(source, dest, dry_run=True)
     assert _files(dest) == before
     sync_local(source, dest)
     assert replica.latest() == next_id
-    assert replica.upstream()["root"] == str(source.resolve())
     assert sync_local(source, dest) == []
 
 
-def test_replica_repair_preserves_ownership_and_checks_integrity(
-    source, tmp_path
-):
-    dest = tmp_path / "replica"
-    sync_local(source, dest, datasets=[NAME], all_snapshots=True)
-    replica = v2._store(dest, NAME, "dated")
-    owner = replica.root / "_upstream.json"
-    original = owner.read_bytes()
-    pointer = replica.root / "latest"
-    pointer.unlink()
-    owner.write_text("{")
-    with pytest.raises(ValidationError):
-        replica.repair_latest()
-    assert not pointer.exists()
-    owner.write_bytes(original)
-    assert replica.repair_latest() == LAST
-    assert owner.read_bytes() == original
-    with pytest.raises(SnapshotPublishError, match="replica"):
-        replica.check_writer()
-    pointer.write_text(FIRST)
-    data = replica.root / replica.open(LAST).inventory["path"][0].as_py()
-    data.write_bytes(b"x" * data.stat().st_size)
-    with pytest.raises(ValidationError, match="checksum"):
-        replica.repair_latest()
-    assert replica.latest() == FIRST
-    assert owner.read_bytes() == original
-
-
-def test_whole_pull_skips_owned_datasets(source, tmp_path, caplog):
-    dest = tmp_path / "replica"
-    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
-    sync_local(source, dest, datasets=["calendar", "Quotes"])
-    take_ownership(dest, "calendar", "non-dated")
-    take_ownership(dest, "Quotes")
-    before = _files(dest)
-    preview = sync_local(source, dest, dry_run=True)
-    assert _files(dest) == before
-    assert "locally owned" in caplog.text
-    assert "calendar" in caplog.text and "Quotes" in caplog.text
-    assert sync_local(source, dest) == preview
-    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
-    after = _files(dest)
-    assert {p: data for p, data in after.items() if p.parts[0] != NAME} == {
-        p: data for p, data in before.items() if p.parts[0] != NAME
-    }
-    with pytest.raises(SyncError, match="locally owned"):
-        sync_local(source, dest, datasets=["calendar"])
-    take_ownership(dest, NAME)
-    (source / "code/new.py").write_text("new")
-    assert sync_local(source, dest) == []
-    assert not (dest / "code/new.py").exists()
+@pytest.mark.parametrize("mode", ["push", "pull"])
+def test_yaml_renames_and_local_writes(source, tmp_path, monkeypatch, mode):
+    config = tmp_path / "sync.yaml"
+    config.write_text("""source_cache: site/market
+dest_cache: local
+datasets:
+  Daily_prices: {dest_name: US_prices}
+  calendar: {dest_name: US_calendar}
+include_code: false
+""")
+    dest = tmp_path / "local"
+    argv = [
+        "local_sync",
+        mode,
+        "--config",
+        str(config),
+        "--all-snapshots",
+        "--no-yaml",
+    ]
+    monkeypatch.setattr("sys.argv", argv + ["--dry-run"])
+    local_sync.main()
+    assert not dest.exists()
+    monkeypatch.setattr("sys.argv", argv)
+    local_sync.main()
+    local_sync.main()
+    assert {p.name for p in dest.iterdir()} == {"US_prices", "non-dated"}
+    for old, new in [
+        (NAME, "US_prices"),
+        ("non-dated/calendar", "non-dated/US_calendar"),
+    ]:
+        assert _files(source / old) == _files(dest / new)
+    prices = v2.DatedParquetDataset.open(dest, "US_prices")
+    assert prices.read_data(snapshot=FIRST).Close.tolist() == [100]
+    assert prices.read_provenance()["source"] == "example"
+    calendar = v2.NonDatedParquetDataset.open(dest, "US_calendar")
+    before = _files(source)
+    monkeypatch.setattr(
+        "ionbus_parquet_cache.v2.generate_snapshot_suffix", lambda: "1H4DW03"
+    )
+    calendar.import_snapshot(
+        next((source / "non-dated").rglob("data.parquet"))
+    )
+    assert calendar._store.open().header["name"] == "US_calendar"
+    assert _files(source) == before
 
 
 @pytest.mark.parametrize(
-    "name,kind", [(NAME, "dated"), ("calendar", "non-dated")]
+    "setting",
+    [
+        "force: true",
+        "delete: true",
+        "include_code: 1",
+        "datasets: {}",
+        "datasets: {prices: {typo: name}}",
+    ],
 )
-def test_downstream_skips_incomplete_pull(
-    source, tmp_path, caplog, name, kind
-):
-    middle = tmp_path / "middle"
+def test_yaml_rejects_unsafe_or_ambiguous_settings(tmp_path, setting):
+    config = tmp_path / "sync.yaml"
+    config.write_text(f"source_cache: src\ndest_cache: dest\n{setting}\n")
+    with pytest.raises(SyncError):
+        local_sync.load_sync_config(config)
+
+
+@pytest.mark.parametrize(
+    "name", ["other", "../escape", "code", "non-dated", "yaml"]
+)
+def test_invalid_or_duplicate_destination(source, tmp_path, name):
     dest = tmp_path / "dest"
-    sync_local(source, middle, datasets=["Quotes"])
-    store = v2._store(middle, name, kind)
-    store.root.mkdir(parents=True)
-    (store.root / "_upstream.json").write_bytes(
-        local_sync.snapshot_json.dumps(
-            {"root": str(source.resolve()), "name": name, "kind": kind}
-        )
-    )
-    sync_local(middle, dest)
-    assert "incomplete pull" in caplog.text.lower()
-    assert name in caplog.text
-    assert not v2._store(dest, name, kind).root.exists()
-    assert v2.DatedParquetDataset.open(dest, "Quotes").current_suffix == FIRST
-    before = _files(dest)
-    with pytest.raises(SyncError, match=f"Incomplete pull.*{name}"):
-        sync_local(middle, dest, datasets=[name])
-    assert _files(dest) == before
-    sync_local(source, middle, datasets=[name])
-    sync_local(middle, dest)
-    assert v2._store(dest, name, kind).latest() == store.latest()
+    with pytest.raises(SyncError):
+        sync_local(source, dest, datasets={NAME: "other", "Quotes": name})
+    assert not dest.exists()
 
 
-def test_selective_relocation_reports_all_blockers(
-    source, tmp_path, monkeypatch
-):
-    dest = tmp_path / "replica"
-    sync_local(source, dest)
-    moved = source.rename(tmp_path / "moved")
-    (moved / "non-dated/calendar").rename(tmp_path / "retired")
-    (moved / "Quotes/latest").write_text("invalid")
+@pytest.mark.parametrize("mode", ["pull", "push"])
+def test_shared_source_conflicts_atomic_preflight(source, tmp_path, mode):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST], mode=mode)
+    (source / "code/source.py").write_text("raise Exception('new')")
+    (dest / "yaml/source.yaml").write_text("test: edit")
     before = _files(dest)
     with pytest.raises(SyncError) as caught:
-        local_sync.relocate_source(dest, source, moved)
-    assert "calendar" in str(caught.value) and "Quotes" in str(caught.value)
-    assert before == _files(dest)
-    with pytest.raises(SyncError, match="typo"):
-        local_sync.relocate_source(
-            dest, source, moved, datasets=[NAME, "typo"]
-        )
-    assert before == _files(dest)
-    paths = local_sync.relocate_source(
-        dest, source, moved, datasets=[NAME], dry_run=True
+        sync_local(source, dest, mode=mode)
+    assert "source.yaml" in str(caught.value) and "source.py" in str(
+        caught.value
     )
-    assert before == _files(dest)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "local_sync",
-            "relocate-source",
-            str(dest),
-            str(source),
-            str(moved),
-            "--dataset",
-            NAME,
-        ],
+    assert _files(dest) == before
+    preview = sync_local(source, dest, mode=mode, force=True, dry_run=True)
+    assert _files(dest) == before
+    assert sync_local(source, dest, mode=mode, force=True) == preview
+    assert (dest / "yaml/source.yaml").read_text() == "test: true"
+    assert _files(source / "code") == _files(dest / "code")
+    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
+
+
+@pytest.mark.parametrize("incremental", [True, False])
+def test_same_size_manifest_conflict_never_overwritten(
+    source, tmp_path, incremental
+):
+    dest = tmp_path / "dest"
+    suffix = FIRST if incremental else LAST
+    sync_local(source, dest, datasets=[NAME], snapshots=[suffix])
+    path = source / NAME / "_meta_data" / f"{suffix}.parquet"
+    data = path.read_bytes()
+    path.write_bytes(data[:-1] + b"!")
+    before = _files(dest)
+    for force in [False, True]:
+        with pytest.raises(SyncError, match="Conflicting manifest"):
+            sync_local(source, dest, force=force)
+        assert _files(dest) == before
+
+
+def test_newer_destination_requires_force_or_history(source, tmp_path):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, datasets=[NAME])
+    (source / NAME / "latest").write_text(FIRST)
+    before = _files(dest)
+    with pytest.raises(SyncError, match="newer"):
+        sync_local(source, dest)
+    assert _files(dest) == before
+    sync_local(source, dest, datasets=[NAME], force=True)
+    assert (dest / NAME / "latest").read_text() == LAST
+    assert (dest / NAME / "_meta_data" / f"{FIRST}.parquet").exists()
+
+
+def test_force_can_restore_corrupt_shared_file(source, tmp_path):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, all_snapshots=True)
+    old_file = next((dest / NAME).glob(f"Date=*/{FIRST}.parquet"))
+    expected = old_file.read_bytes()
+    old_file.write_bytes(b"x" * len(expected))
+    assert sync_local(source, dest, force=True) == []
+    assert sync_local(source, dest, force=True, verify=True) == [old_file]
+    assert old_file.read_bytes() == expected
+    assert sync_local(source, dest, all_snapshots=True, verify=True) == []
+
+
+def test_force_cannot_break_retained_history(source, tmp_path):
+    from dataclasses import replace
+
+    import pyarrow as pa
+
+    dest = tmp_path / "dest"
+    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
+    # Simulate a different upstream history reusing a retained path.
+    store = v2._store(source, NAME, "dated")
+    store._manifest_path(FIRST).unlink()
+    manifest = store.open()
+    rows = manifest.inventory.to_pylist()
+    path = store.root / rows[0]["path"]
+    path.write_bytes(path.read_bytes() + b"changed")
+    rows[0].update(
+        size_bytes=path.stat().st_size,
+        checksum=local_sync.get_file_hash(path),
     )
-    local_sync.main()
-    after = _files(dest)
-    assert {dest / p for p in before if before[p] != after[p]} == set(paths)
-    assert v2._store(dest, NAME, "dated").upstream()["root"] == str(
-        moved.resolve()
-    )
-    for name, kind in [("calendar", "non-dated"), ("Quotes", "dated")]:
-        assert v2._store(dest, name, kind).upstream()["root"] == str(
-            source.resolve()
-        )
-    assert sync_local(moved, dest, datasets=[NAME]) == []
+    replace(
+        manifest,
+        inventory=pa.Table.from_pylist(
+            rows, schema=manifest.inventory.schema
+        ),
+    ).write(store._manifest_path(LAST))
+    before = _files(dest)
+    with pytest.raises(SyncError, match="invalidate retained snapshot"):
+        sync_local(source, dest, force=True)
+    assert _files(dest) == before
+
+
+def test_missing_source_pointer_stops_whole_sync(source, tmp_path):
+    dest = tmp_path / "dest"
+    (source / NAME / "latest").unlink()
+    with pytest.raises(SyncError, match="Missing latest"):
+        sync_local(source, dest)
+    assert not dest.exists()
+    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
+    assert (dest / NAME / "latest").read_text() == FIRST
+
+
+def test_force_rejects_redirected_code_writes(source, tmp_path):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, include_code=False)
+    (dest / "code").symlink_to(dest / NAME, target_is_directory=True)
+    before = _files(dest)
+    with pytest.raises(SyncError, match="destination directory"):
+        sync_local(source, dest, force=True)
+    assert _files(dest) == before

@@ -196,12 +196,9 @@ def test_failure_before_manifest(store):
     assert not list(store.root.rglob("*.tmp"))
 
 
-@pytest.mark.parametrize(
-    "bad", ["_upstream.json", "_meta_data/prices_1H4DW08.pkl.gz"]
-)
-def test_reject_replica_and_pickle(store, bad):
+def test_reject_pickle(store):
     original = daily(store)
-    path = store.root / bad
+    path = store.root / "_meta_data/prices_1H4DW08.pkl.gz"
     path.parent.mkdir(exist_ok=True)
     path.write_text("bad")
     with pytest.raises(SnapshotPublishError):

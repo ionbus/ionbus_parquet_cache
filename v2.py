@@ -283,14 +283,14 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
         return super()._default_yaml_config()
 
     def _check_write_layout(self) -> None:
-        self._store.check_writer()
+        self._store.check_layout()
 
     def create_source_from_metadata(self):
-        self._store.check_writer()
+        self._store.check_layout()
         return super().create_source_from_metadata()
 
     def create_cleaner_from_metadata(self):
-        self._store.check_writer()
+        self._store.check_layout()
         return super().create_cleaner_from_metadata()
 
     def update(self, source, *args, **kwargs):
@@ -439,7 +439,7 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
     ):
         """Used by normal imports and the trusted converter."""
         store = self._store
-        store.check_writer()
+        store.check_layout()
         manifest_path = store._manifest_path(suffix)
         if not source.exists():
             raise FileNotFoundError(source)

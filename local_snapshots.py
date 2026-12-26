@@ -20,7 +20,6 @@ from ionbus_parquet_cache import snapshot_json
 from ionbus_parquet_cache.exceptions import (
     SnapshotNotFoundError,
     SnapshotPublishError,
-    SyncError,
     ValidationError,
 )
 from ionbus_parquet_cache.layout_guard import check_dataset
@@ -120,32 +119,8 @@ class LocalSnapshots:
             path, name=self.name, kind=self.kind, suffix=suffix
         )
 
-    def upstream(self) -> dict | None:
-        """Return the validated replica owner, or None for local ownership."""
-        path = self.root / "_upstream.json"
-        if not os.path.lexists(path):
-            return None
-        if path.is_symlink() or not path.is_file():
-            raise SyncError(f"Invalid ownership record: {path}")
-        record = snapshot_json.loads(path.read_bytes())
-        if (
-            not isinstance(record, dict)
-            or set(record) != {"root", "name", "kind"}
-            or record["name"] != self.name
-            or record["kind"] != self.kind
-            or not isinstance(record["root"], str)
-            or not Path(record["root"]).is_absolute()
-        ):
-            raise SyncError(f"Invalid ownership record: {path}")
-        return record
-
-    def check_writer(self) -> None:
-        if os.path.lexists(self.root / "_upstream.json"):
-            raise SnapshotPublishError(f"{self.name} is an upstream replica")
-        self.check_layout()
-
     def check_layout(self) -> None:
-        """Reject legacy data before either publication or replica sync."""
+        """Reject legacy data before either publication or sync."""
         local_path(self.root, "_meta_data")
         check_dataset(self.root, non_dated=self.kind == "non-dated", writer=2)
 
@@ -160,21 +135,18 @@ class LocalSnapshots:
             staged.write_bytes(suffix.encode("ascii"))
 
     def repair_latest(self) -> str:
-        """Restore only the local pointer, preserving replica ownership."""
+        """Restore the local pointer after verifying the newest snapshot."""
         self.check_layout()
-        self.upstream()  # A damaged ownership record must still stop writes.
         manifest = self.open(ignore_latest=True)
-        for row in manifest.inventory.to_pylist():
-            self._verify(row)
-        if manifest.header.get("provenance"):
-            self._verify(manifest.header["provenance"])
+        for ref in manifest.references():
+            self._verify(ref)
         suffix = manifest.header["suffix"]
         self._set_latest(suffix)
         return suffix
 
     def current_for_write(self) -> str | None:
         """Distinguish a new dataset from a missing or stale pointer."""
-        self.check_writer()
+        self.check_layout()
         previous = max(self._ids(), default=None)
         if (
             previous is not None or os.path.lexists(self.root / "latest")

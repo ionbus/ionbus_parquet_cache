@@ -189,20 +189,6 @@ def test_import_and_reload(tmp_path, layout):
     assert not list(tmp_path.rglob("*.pkl.gz"))
 
 
-def test_replica_prevents_source_loading_and_update(tmp_path):
-    d = DatedParquetDataset(cache_dir=tmp_path, name="prices")
-    d.update(Prices(d))
-    (d.dataset_dir / "_upstream.json").write_text("invalid")
-    for operation in (
-        d.create_source_from_metadata,
-        d.create_cleaner_from_metadata,
-        lambda: d.update(Prices(d)),
-    ):
-        with pytest.raises(SnapshotPublishError, match="replica"):
-            operation()
-    assert len(d.read_data()) == 3
-
-
 def test_legacy_is_never_loaded_or_overwritten(tmp_path):
     d = DatedParquetDataset(cache_dir=tmp_path, name="prices")
     d.meta_dir.mkdir(parents=True)
