@@ -1,5 +1,12 @@
 """Site discovery, offline search, alias binding and direct hosted access."""
 
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import duckdb
 import pytest
 from pyarrow import fs
 
@@ -362,3 +369,100 @@ def test_ambiguous_generated_alias(tmp_path):
         registry.get_cache_path("a_b_c")
     catalog.register(registry, "a", "b_c", alias="short")
     assert registry.get_cache_path("a_b_c") == tmp_path / "market"
+
+
+def test_local_lookup_never_opens_catalog(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    db = tmp_path / "missing" / "catalog.duckdb"
+    monkeypatch.setenv("IBU_PARQUET_CATALOG", str(db))
+    monkeypatch.setenv("IBU_PARQUET_CACHE", f"local|{site / 'market'}")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Local lookup connected to DuckDB")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(duckdb, "connect", unexpected)
+        registry = CacheRegistry()
+        assert registry.to_table("Daily_prices").num_rows == 2
+        assert registry.to_table("local:calendar").num_rows == 1
+    assert registry.search().empty
+    assert not db.parent.exists()
+
+
+def test_parallel_catalog_readers(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    db = tmp_path / "shared.duckdb"
+    catalog = FederatedCatalog(db)
+    catalog.refresh(site / "catalog.duckdb")
+    monkeypatch.setenv("IBU_PARQUET_CATALOG", str(db))
+    monkeypatch.setenv("IBU_PARQUET_CACHE", f"local|{site / 'market'}")
+    # Import the checkout in every worker, even with a release installed.
+    parent = str(Path(__file__).resolve().parents[2])
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join([parent, os.environ.get("PYTHONPATH", "")]),
+    )
+    code = """
+from ionbus_parquet_cache import CacheRegistry
+reg = CacheRegistry()
+assert reg.to_table("Daily_prices").num_rows == 2
+assert reg.search("calendar").alias.tolist() == ["example_market"]
+assert reg.to_table("example_market:calendar").num_rows == 1
+"""
+
+    def worker(_):
+        return subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    mode = db.stat().st_mode
+    db.chmod(0o444)
+    try:
+        # Hold a shared lock throughout so the test also catches writers
+        # when the OS does not enforce read-only permissions for this user.
+        with duckdb.connect(str(db), read_only=True) as con:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for result in pool.map(worker, range(8)):
+                    assert result.returncode == 0, result.stderr
+            assert con.execute("SELECT * FROM cache_aliases").fetchall() == []
+    finally:
+        db.chmod(mode)
+
+
+def test_retry_after_failed_first_refresh_and_rename(tmp_path):
+    site = tmp_path / "site"
+    catalog = FederatedCatalog(tmp_path / "offline.duckdb")
+    source = site / "catalog.duckdb"
+    with pytest.raises(FileNotFoundError):
+        catalog.refresh(source)
+    build_reference_cache(site)
+    assert catalog.refresh(source) == "example"
+    assert catalog.status().iloc[0].last_error is None
+    registry = CacheRegistry()
+    catalog.register(registry, "example", "market", alias="first")
+    catalog.register(registry, "example", "market", alias="second")
+    assert catalog.caches().alias.tolist() == ["second"]
+
+
+def test_catalog_retries_transient_lock(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    catalog = FederatedCatalog(tmp_path / "db.duckdb")
+    catalog.refresh(site / "catalog.duckdb")
+    connect = duckdb.connect
+    attempts = []
+
+    def busy(*args, **kwargs):
+        attempts.append(kwargs["read_only"])
+        if len(attempts) == 1:
+            raise duckdb.IOException("Could not set lock on file")
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(duckdb, "connect", busy)
+    assert len(catalog.search()) == 3
+    assert attempts == [True, True]

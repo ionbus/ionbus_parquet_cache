@@ -14,6 +14,7 @@ from ionbus_parquet_cache.dated_dataset import (
     _LegacyDatedParquetDataset as DatedParquetDataset,
 )
 from ionbus_parquet_cache.exceptions import ConfigurationError
+from ionbus_parquet_cache.update_pipeline import convert_to_arrow
 from ionbus_parquet_cache.yaml_config import (
     DatasetConfig,
     apply_yaml_transforms,
@@ -786,7 +787,7 @@ class TestApplyYamlTransforms:
         )
 
         df = pd.DataFrame({"old_name": [1, 2, 3], "other": ["a", "b", "c"]})
-        rel = duckdb.from_df(df)
+        rel = duckdb.from_arrow(convert_to_arrow(df))
 
         result = apply_yaml_transforms(rel, config)
         result_df = result.df()
@@ -811,7 +812,7 @@ class TestApplyYamlTransforms:
                 "also_drop": [7, 8, 9],
             }
         )
-        rel = duckdb.from_df(df)
+        rel = duckdb.from_arrow(convert_to_arrow(df))
 
         result = apply_yaml_transforms(rel, config)
         result_df = result.df()
@@ -835,7 +836,7 @@ class TestApplyYamlTransforms:
                 "other": ["a", "b", "c", "d"],
             }
         )
-        rel = duckdb.from_df(df)
+        rel = duckdb.from_arrow(convert_to_arrow(df))
 
         result = apply_yaml_transforms(rel, config)
         result_df = result.df()
@@ -859,7 +860,7 @@ class TestApplyYamlTransforms:
                 "value": [1, 2, 3, 4],
             }
         )
-        rel = duckdb.from_df(df)
+        rel = duckdb.from_arrow(convert_to_arrow(df))
 
         result = apply_yaml_transforms(rel, config)
         result_df = result.df()
@@ -882,7 +883,7 @@ class TestApplyYamlTransforms:
                 "value": [1, 2, 3, 4],
             }
         )
-        rel = duckdb.from_df(df)
+        rel = duckdb.from_arrow(convert_to_arrow(df))
 
         result = apply_yaml_transforms(rel, config)
         result_df = result.df()
@@ -898,7 +899,7 @@ class TestApplyYamlTransforms:
         )
 
         df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
-        rel = duckdb.from_df(df)
+        rel = duckdb.from_arrow(convert_to_arrow(df))
 
         result = apply_yaml_transforms(rel, config)
         result_df = result.df()
@@ -925,7 +926,7 @@ class TestApplyYamlTransforms:
                 "unwanted": [4, 5, 6],
             }
         )
-        rel = duckdb.from_df(df)
+        rel = duckdb.from_arrow(convert_to_arrow(df))
 
         result = apply_yaml_transforms(rel, config)
         result_df = result.df()

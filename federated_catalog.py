@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import RLock
@@ -109,7 +111,20 @@ def catalog_path(path=None):
         raise ConfigurationError(
             "IBU_PARQUET_CATALOG requires a local DuckDB path"
         )
-    return Path(path).expanduser().resolve()
+    return Path(path).expanduser().absolute()
+
+
+def _connect(path, write, empty):
+    if empty:
+        return duckdb.connect()
+    # Retry connection acquisition only. Never replay a transaction.
+    for attempt in range(6):
+        try:
+            return duckdb.connect(str(path), read_only=not write)
+        except duckdb.IOException as exc:
+            if attempt == 5 or "lock" not in str(exc).lower():
+                raise
+            time.sleep(0.025 * (2**attempt))
 
 
 class FederatedCatalog:
@@ -121,34 +136,50 @@ class FederatedCatalog:
             raise ConfigurationError(
                 "Specify a catalog path or set IBU_PARQUET_CATALOG"
             )
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._clients = {}
-        with _LOCK, duckdb.connect(str(self.path)) as con:
-            tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
-            if tables:
-                if (
+
+    @contextmanager
+    def _connection(self, *, write=False):
+        """Keep reads shared across workers, including automatic alias binding."""
+        with _LOCK:
+            if write:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            # An uninitialized catalog searches like an empty one. Only an
+            # explicit write should create the persistent database.
+            empty = not write and not self.path.exists()
+            with _connect(self.path, write, empty) as con:
+                tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
+                if not tables and (write or empty):
+                    self._initialize(con)
+                elif (
                     not {"site_imports", "cache_aliases", *_TABLE_NAMES}
                     <= tables
                 ):
                     raise ValidationError(
                         "Expected a local federation database"
                     )
-                return
-            con.execute("BEGIN")
-            for name in _TABLE_NAMES:
-                fields = ", ".join(
-                    f'"{col}" {dtype}' for col, dtype in _TABLES[name].items()
-                )
-                con.execute(f"CREATE TABLE {name} ({fields})")
-            con.execute(
-                """CREATE TABLE site_imports (
-                source VARCHAR PRIMARY KEY, site_id VARCHAR UNIQUE,
-                export_id VARCHAR, refreshed_at TIMESTAMPTZ, last_error VARCHAR)"""
+                yield con
+
+    @staticmethod
+    def _initialize(con):
+        con.execute("BEGIN")
+        for name in _TABLE_NAMES:
+            fields = ", ".join(
+                f'"{col}" {dtype}' for col, dtype in _TABLES[name].items()
             )
-            con.execute("""CREATE TABLE cache_aliases (
-                site_id VARCHAR, cache_id VARCHAR, alias VARCHAR UNIQUE,
-                root VARCHAR, PRIMARY KEY(site_id, cache_id))""")
-            con.execute("COMMIT")
+            con.execute(f"CREATE TABLE {name} ({fields})")
+        # Keep primary keys immutable. Check uniqueness of mutable site IDs
+        # and aliases under the writer lock before assigning them. DuckDB
+        # 1.0 and 1.1 cannot reliably update secondary unique indexes.
+        con.execute(
+            """CREATE TABLE site_imports (
+            source VARCHAR PRIMARY KEY, site_id VARCHAR,
+            export_id VARCHAR, refreshed_at TIMESTAMPTZ, last_error VARCHAR)"""
+        )
+        con.execute("""CREATE TABLE cache_aliases (
+            site_id VARCHAR, cache_id VARCHAR, alias VARCHAR,
+            root VARCHAR, PRIMARY KEY(site_id, cache_id))""")
+        con.execute("COMMIT")
 
     def refresh(
         self,
@@ -165,15 +196,15 @@ class FederatedCatalog:
             raise ValidationError(
                 "Supply the complete catalog URL including the file name"
             )
-        if source == str(self.path):
+        if source == str(self.path.resolve()):
             raise ValidationError(
                 "The federation database cannot be a site export"
             )
         # Allow offline search while downloading. A slower refresh must not
         # overwrite a newer import that completed during its download.
-        with _LOCK, duckdb.connect(str(self.path), read_only=True) as con:
+        with self._connection() as con:
             before = con.execute(
-                "SELECT export_id, refreshed_at FROM site_imports WHERE source=?",
+                "SELECT export_id, epoch_us(refreshed_at) FROM site_imports WHERE source=?",
                 [source],
             ).fetchone()
         try:
@@ -182,10 +213,10 @@ class FederatedCatalog:
             )
             site = rows["sites"][0]["site_id"]
             export = rows["export_info"][0]["export_id"]
-            with _LOCK, duckdb.connect(str(self.path)) as con:
+            with self._connection(write=True) as con:
                 con.execute("BEGIN")
                 previous = con.execute(
-                    "SELECT site_id, export_id, refreshed_at FROM site_imports WHERE source=?",
+                    "SELECT site_id, export_id, epoch_us(refreshed_at) FROM site_imports WHERE source=?",
                     [source],
                 ).fetchone()
                 if previous and previous[0] not in (None, site):
@@ -214,16 +245,18 @@ class FederatedCatalog:
                                 for row in rows[name]
                             ],
                         )
-                if not previous:
+                if previous:
                     con.execute(
-                        "INSERT INTO site_imports(source) VALUES (?)",
-                        [source],
+                        """UPDATE site_imports SET site_id=?, export_id=?,
+                        refreshed_at=current_timestamp, last_error=NULL WHERE source=?""",
+                        [site, export, source],
                     )
-                con.execute(
-                    """UPDATE site_imports SET site_id=?, export_id=?,
-                    refreshed_at=current_timestamp, last_error=NULL WHERE source=?""",
-                    [site, export, source],
-                )
+                else:
+                    con.execute(
+                        """INSERT INTO site_imports(source,site_id,export_id,refreshed_at)
+                        VALUES (?, ?, ?, current_timestamp)""",
+                        [source, site, export],
+                    )
                 con.execute("COMMIT")
                 self._clients[site] = dict(
                     get_client=get_client,
@@ -233,7 +266,7 @@ class FederatedCatalog:
             return site
         except Exception as exc:
             # Never persist client error messages containing credentials.
-            with _LOCK, duckdb.connect(str(self.path)) as con:
+            with self._connection(write=True) as con:
                 if before is None:
                     con.execute(
                         """INSERT INTO site_imports(source, last_error)
@@ -243,20 +276,20 @@ class FederatedCatalog:
                 else:
                     con.execute(
                         """UPDATE site_imports SET last_error=? WHERE source=?
-                        AND refreshed_at IS NOT DISTINCT FROM ?""",
+                        AND epoch_us(refreshed_at) IS NOT DISTINCT FROM ?""",
                         [type(exc).__name__, source, before[1]],
                     )
             raise
 
     def status(self):
-        with _LOCK, duckdb.connect(str(self.path), read_only=True) as con:
+        with self._connection() as con:
             return con.execute(
                 "SELECT * FROM site_imports ORDER BY source"
             ).fetchdf()
 
     def caches(self):
         """List every advertised cache, including caches with no datasets."""
-        with _LOCK, duckdb.connect(str(self.path), read_only=True) as con:
+        with self._connection() as con:
             return con.execute("""SELECT c.*,
                 coalesce(a.alias,c.site_id || '_' || c.cache_id) AS alias
                 FROM caches c
@@ -265,7 +298,7 @@ class FederatedCatalog:
 
     def search(self, text=""):
         """Search offline by literal name, description or tag across all sites."""
-        with _LOCK, duckdb.connect(str(self.path), read_only=True) as con:
+        with self._connection() as con:
             return con.execute(
                 """SELECT d.*,
                 coalesce(a.alias,c.site_id || '_' || c.cache_id) AS alias, c.root_uri
@@ -280,80 +313,89 @@ class FederatedCatalog:
 
     def _bind_alias(self, registry, alias):
         """Resolve the whole alias, without parsing underscores or contacting a site."""
-        with _LOCK:
-            with duckdb.connect(str(self.path), read_only=True) as con:
-                matches = con.execute(
-                    """
-                    SELECT c.site_id,c.cache_id FROM caches c
-                    LEFT JOIN cache_aliases a USING(site_id,cache_id)
-                    WHERE coalesce(a.alias,c.site_id || '_' || c.cache_id)=?
-                    LIMIT 2""",
-                    [alias],
-                ).fetchall()
+        with self._connection() as con:
+            matches = con.execute(
+                """SELECT c.site_id,c.cache_id FROM caches c
+                LEFT JOIN cache_aliases a USING(site_id,cache_id)
+                WHERE coalesce(a.alias,c.site_id || '_' || c.cache_id)=?
+                LIMIT 2""",
+                [alias],
+            ).fetchall()
             if len(matches) > 1:
                 raise ValidationError(
                     f"Ambiguous catalog alias {alias!r}. Register a distinct alias."
                 )
             if matches:
-                return self.register(registry, *matches[0], alias=alias)
+                return self._register(
+                    con, registry, *matches[0], alias, None, {}, save=False
+                )
 
     def register(
         self, registry, site_id, cache_id, *, alias=None, root=None, **auth
     ):
         """Bind one advertised cache to an explicit-only alias in this registry."""
-        key = [site_id, cache_id]
-        with _LOCK, duckdb.connect(str(self.path)) as con:
-            row = con.execute(
-                """SELECT i.source,c.root_uri,a.alias,a.root
-                FROM caches c JOIN site_imports i USING(site_id)
-                LEFT JOIN cache_aliases a USING(site_id,cache_id)
-                WHERE c.site_id=? AND c.cache_id=?""",
-                key,
-            ).fetchone()
-            if not row:
-                raise ValidationError("Unknown site or cache")
-            source, advertised, saved, old_root = row
-            alias = alias or saved or f"{site_id}_{cache_id}"
-            if not alias.strip() or ":" in alias:
-                raise ValidationError("Invalid cache alias")
-            if (
-                saved != alias
-                and con.execute(
-                    """SELECT 1 FROM cache_aliases WHERE alias=?
-                    UNION ALL SELECT 1 FROM caches c
-                    LEFT JOIN cache_aliases a USING(site_id,cache_id)
-                    WHERE a.alias IS NULL AND c.site_id || '_' || c.cache_id=?
-                    AND (c.site_id<>? OR c.cache_id<>?)""",
-                    [alias, alias, *key],
-                ).fetchone()
-            ):
-                raise ValidationError(
-                    "Alias already registered. Choose another alias."
-                )
-            location = _root(source, advertised, root)
-            if old_root and old_root != location and root is None:
-                raise ValidationError(
-                    "Cache root changed. Supply an approved root."
-                )
-            if root is None and not auth:
-                auth = self._clients.get(site_id, {})
-            listings = con.execute(
-                "SELECT name, kind FROM datasets WHERE site_id=? AND cache_id=?",
-                key,
-            ).fetchall()
-            registry._register_site(
-                alias, location, (source, site_id, cache_id), listings, auth
+        with self._connection(write=True) as con:
+            return self._register(
+                con, registry, site_id, cache_id, alias, root, auth, save=True
             )
-            if not saved:
-                con.execute(
-                    "INSERT INTO cache_aliases VALUES (?, ?, ?, ?)",
-                    [*key, alias, location],
-                )
-            elif location != old_root or alias != saved:
-                con.execute(
-                    "UPDATE cache_aliases SET alias=?,root=? WHERE site_id=? AND cache_id=?",
-                    [alias, location, *key],
-                )
-                if alias != saved:
-                    registry._forget_site(saved, (source, site_id, cache_id))
+
+    def _register(
+        self, con, registry, site_id, cache_id, alias, root, auth, *, save
+    ):
+        key = [site_id, cache_id]
+        row = con.execute(
+            """SELECT i.source,c.root_uri,a.alias,a.root
+            FROM caches c JOIN site_imports i USING(site_id)
+            LEFT JOIN cache_aliases a USING(site_id,cache_id)
+            WHERE c.site_id=? AND c.cache_id=?""",
+            key,
+        ).fetchone()
+        if not row:
+            raise ValidationError("Unknown site or cache")
+        source, advertised, saved, old_root = row
+        alias = alias or saved or f"{site_id}_{cache_id}"
+        if not alias.strip() or ":" in alias:
+            raise ValidationError("Invalid cache alias")
+        if (
+            saved != alias
+            and con.execute(
+                """SELECT 1 FROM cache_aliases WHERE alias=?
+                UNION ALL SELECT 1 FROM caches c
+                LEFT JOIN cache_aliases a USING(site_id,cache_id)
+                WHERE a.alias IS NULL AND c.site_id || '_' || c.cache_id=?
+                AND (c.site_id<>? OR c.cache_id<>?)""",
+                [alias, alias, *key],
+            ).fetchone()
+        ):
+            raise ValidationError(
+                "Alias already registered. Choose another alias."
+            )
+        location = _root(source, advertised, root)
+        if old_root and old_root != location and root is None:
+            raise ValidationError(
+                "Cache root changed. Supply an approved root."
+            )
+        if root is None and not auth:
+            auth = self._clients.get(site_id, {})
+        listings = con.execute(
+            "SELECT name, kind FROM datasets WHERE site_id=? AND cache_id=?",
+            key,
+        ).fetchall()
+        registry._register_site(
+            alias, location, (source, site_id, cache_id), listings, auth
+        )
+        if not save:
             return alias
+        if not saved:
+            con.execute(
+                "INSERT INTO cache_aliases VALUES (?, ?, ?, ?)",
+                [*key, alias, location],
+            )
+        elif location != old_root or alias != saved:
+            con.execute(
+                "UPDATE cache_aliases SET alias=?,root=? WHERE site_id=? AND cache_id=?",
+                [alias, location, *key],
+            )
+            if alias != saved:
+                registry._forget_site(saved, (source, site_id, cache_id))
+        return alias

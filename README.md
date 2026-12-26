@@ -238,8 +238,14 @@ prices = registry.read_data("example_market:Daily_prices")
 registry.pull("example_market:Daily_prices", "/data/copy")
 ```
 
-Registry initialization and catalog search work offline. Imported caches
-require an alias even when their files are local. If both dataset kinds
+Creating a registry and reading an ordinary local cache leave the catalog
+unopened. Searches and automatic alias lookups use read-only connections,
+so parallel workers can share a read-only catalog. Only an explicit
+`refresh` or `register` operation needs write access. Keep these operations
+in one process and outside long-running catalog queries. Connections retry
+briefly if another process holds a conflicting lock.
+
+Imported caches require an alias even when their files are local. If both dataset kinds
 have the same name, dated wins by default. Pass
 `dataset_type=DatasetType.NON_DATED` to select the other one after
 importing `DatasetType` from `ionbus_parquet_cache`.
