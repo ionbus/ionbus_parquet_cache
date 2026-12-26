@@ -29,6 +29,13 @@ dependencies = [
     "eval-type-backport; python_version < \"3.10\"",
 ]
 
+[project.scripts]
+convert-cache = "ionbus_parquet_cache.convert_cache:main"
+sync-cache = "ionbus_parquet_cache.local_sync:main"
+cleanup-cache = "ionbus_parquet_cache.local_cleanup:main"
+restore-cache = "ionbus_parquet_cache.local_restore:main"
+rename-cache = "ionbus_parquet_cache.local_rename:main"
+
 [project.urls]
 Documentation = "https://github.com/ionbus/ionbus_parquet_cache/blob/main/README.md"
 Homepage = "https://github.com/ionbus/ionbus_parquet_cache"

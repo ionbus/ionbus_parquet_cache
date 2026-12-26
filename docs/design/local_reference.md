@@ -1,13 +1,17 @@
 # Local version 2 reference site
 
-Use `ionbus_parquet_cache.v2` for local RC1 datasets. The existing package
-root imports and maintenance tools still use the 1.x layout. Keep the two
+Use `ionbus_parquet_cache.v2` for local RC1 datasets. The package root
+imports and legacy maintenance modules still use the 1.x layout. Keep the two
 cache roots separate. The 1.x writers and maintenance tools in this tree
 recognize ID-only manifests even without `latest`. The released 1.8.2.0
 guard can miss these datasets when the pointer is absent. Older tools
 may classify live v2 files as orphans. If a dataset contains both layouts, stop writers,
 back it up and review both histories before restoring a known-good copy
 in a separate root.
+
+The installed v2 commands are `convert-cache`, `sync-cache`, `cleanup-cache`,
+`restore-cache` and `rename-cache`. Use `convert-cache` only with trusted
+1.x input. The other four commands operate on local v2 caches.
 
 Staged files use normal file permissions subject to the process umask and
 directory ACLs. For example, a umask of `022` normally produces `0644` files.
@@ -319,3 +323,28 @@ verified data files, copy any provenance to the new snapshot ID and
 publish `latest` last. Existing snapshots stay readable until cleanup.
 In `cache_history()`, `base_snapshot` identifies the previous current
 snapshot and `source_snapshot` identifies the source of the contents.
+
+## Rename a local dataset
+
+Run this example last, since the other examples use the original name.
+Coordinate both names with writers and finish reads using the old path
+before applying the move.
+
+```bash
+cache=/tmp/ionbus-reference/market
+rename-cache "$cache" Daily_prices US_daily_prices
+rename-cache "$cache" Daily_prices US_daily_prices --apply
+```
+
+From a source checkout use `python -m ionbus_parquet_cache.local_rename`
+in place of `rename-cache`. Add `--non-dated` to select the dataset under
+`non-dated/`. The command checks the pointer, retained manifests and
+referenced file sizes. It refuses an occupied destination, including an
+empty directory or a dangling link.
+
+Applying the rename moves the directory once. It preserves all files,
+including `latest`, historical manifests and provenance. Open the new name
+in a fresh registry. Update any YAML references and republish the site
+catalog if the dataset was listed. The command leaves these external
+references to the operator. To give a copy a different name during sync,
+use `dest_name` in the sync configuration instead.

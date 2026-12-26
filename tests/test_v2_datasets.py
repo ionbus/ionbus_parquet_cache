@@ -19,6 +19,7 @@ from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
+from ionbus_parquet_cache.local_rename import rename_dataset
 from ionbus_parquet_cache.v2 import (
     CacheRegistry,
     DatedParquetDataset,
@@ -282,7 +283,11 @@ def test_rename_preserves_creation_names_and_snapshot_bytes(tmp_path, dated):
     else:
         assert (root / "_data" / first / "data.parquet").is_file()
     provenance = dataset.read_provenance()
-    moved = root.rename(root.with_name(renamed))
+    moved = rename_dataset(
+        tmp_path, original, renamed, kind=dataset._store.kind, apply=True
+    )
+    assert not root.exists()
+    assert (moved / "latest").read_text() == first
     registry = CacheRegistry()
     registry.add_cache("local", tmp_path)
     local = registry.get_dataset(f"local:{renamed}")
