@@ -7,12 +7,100 @@ Read a specific snapshot, update a date range, or copy selected datasets
 between local caches. Readers can keep using their selected snapshot while
 a writer publishes the next one.
 
+## Table of Contents
+
+- [Installation](#installation)
+- [What is this library?](#what-is-this-library)
+- [Quick Start](#quick-start)
+  - [Reading an existing dataset](#reading-an-existing-dataset)
+  - [Creating and updating datasets](#creating-and-updating-datasets)
+  - [Try it with a temporary cache](#try-it-with-a-temporary-cache)
+- [Reading Data](#reading-data)
+  - [Basic reading](#basic-reading)
+  - [Two workflows with CacheRegistry](#two-workflows-with-cacheregistry)
+  - [Filtering data](#filtering-data)
+  - [Using with other tools](#using-with-other-tools)
+  - [Pandas calendar dates](#pandas-calendar-dates)
+  - [Checking for updates](#checking-for-updates)
+  - [Cache invalidation](#cache-invalidation)
+  - [Reading from historical snapshots](#reading-from-historical-snapshots)
+  - [Snapshot history and provenance](#snapshot-history-and-provenance)
+  - [Reading non-dated (reference) data](#reading-non-dated-reference-data)
+- [Dataset Types](#dataset-types)
+  - [DatedParquetDataset (DPD)](#datedparquetdataset-dpd)
+  - [NonDatedParquetDataset (NPD)](#nondatedparquetdataset-npd)
+  - [Search order and naming conventions](#search-order-and-naming-conventions)
+  - [Specifying dataset type](#specifying-dataset-type)
+- [Using Multiple Caches](#using-multiple-caches)
+  - [Auto-loading caches from an environment variable](#auto-loading-caches-from-an-environment-variable)
+  - [Hosted caches and site catalogs](#hosted-caches-and-site-catalogs)
+- [Updating Data](#updating-data)
+  - [Creating a new dataset (from YAML)](#creating-a-new-dataset-from-yaml)
+  - [Routine updates (from metadata)](#routine-updates-from-metadata)
+  - [Backfill (add historical data)](#backfill-add-historical-data)
+  - [Restate (fix bad data)](#restate-fix-bad-data)
+- [Writing a DataSource](#writing-a-datasource)
+  - [Minimal example](#minimal-example)
+  - [With chunking for large datasets](#with-chunking-for-large-datasets)
+  - [Post-update bookkeeping](#post-update-bookkeeping)
+  - [Snapshot provenance](#snapshot-provenance)
+  - [Built-in sources](#built-in-sources)
+  - [Packaging DataSources in installed modules](#packaging-datasources-in-installed-modules)
+- [Credentials and Secrets](#credentials-and-secrets)
+- [YAML Configuration](#yaml-configuration)
+  - [Basic example](#basic-example)
+  - [With data transformations](#with-data-transformations)
+  - [Annotations](#annotations)
+  - [Notes](#notes)
+  - [Column descriptions](#column-descriptions)
+  - [Configuration reference](#configuration-reference)
+- [Data Cleaning](#data-cleaning)
+- [Instrument Hash Bucketing](#instrument-hash-bucketing)
+  - [What is it and when to use it?](#what-is-it-and-when-to-use-it)
+  - [Configuration](#configuration)
+  - [Reading with an instrument filter](#reading-with-an-instrument-filter)
+  - [Incremental updates and bucketed datasets](#incremental-updates-and-bucketed-datasets)
+  - [DataSource.get_data() returning None](#datasourceget_data-returning-none)
+- [Update Operations](#update-operations)
+  - [Snapshots and writers](#snapshots-and-writers)
+  - [Temp directory](#temp-directory)
+  - [Update lock](#update-lock)
+- [CLI Tools](#cli-tools)
+  - [ionbus-cache create](#ionbus-cache-create)
+  - [ionbus-cache update](#ionbus-cache-update)
+  - [ionbus-cache subset](#ionbus-cache-subset)
+  - [ionbus-cache import](#ionbus-cache-import)
+  - [ionbus-cache cleanup](#ionbus-cache-cleanup)
+  - [ionbus-cache sync](#ionbus-cache-sync)
+  - [Sync Functions](#sync-functions)
+  - [ionbus-cache repair](#ionbus-cache-repair)
+  - [ionbus-cache restore](#ionbus-cache-restore)
+  - [ionbus-cache rename](#ionbus-cache-rename)
+  - [ionbus-cache publish and catalog](#ionbus-cache-publish-and-catalog)
+- [Common Patterns](#common-patterns)
+  - [Detecting new data](#detecting-new-data)
+    - [Refreshing a single dataset](#refreshing-a-single-dataset)
+    - [Refreshing all datasets](#refreshing-all-datasets)
+    - [Polling for updates in a loop](#polling-for-updates-in-a-loop)
+  - [Setting up a daily update job](#setting-up-a-daily-update-job)
+  - [Reading across multiple caches](#reading-across-multiple-caches)
+  - [Discovering available datasets](#discovering-available-datasets)
+- [Hosted Caches](#hosted-caches)
+  - [Registering a hosted cache](#registering-a-hosted-cache)
+  - [HTTP and HTTPS](#http-and-https)
+  - [S3](#s3)
+  - [Google Cloud Storage](#google-cloud-storage)
+  - [Pull hosted snapshots for offline use](#pull-hosted-snapshots-for-offline-use)
+- [Federated Catalogs](#federated-catalogs)
+  - [Search site catalogs offline](#search-site-catalogs-offline)
+  - [Optional aliases and authentication](#optional-aliases-and-authentication)
+
+## Installation
+
 **The `ionbus-cache` commands in this guide require the development build
 after RC1.** This build adds HTTP, S3 and GCS reads and pulls. The published
 [RC1 guide](https://github.com/ionbus/ionbus_parquet_cache/blob/2.0.0.0rc1/README.md)
 covers the separate commands and local storage available in RC1.
-
-## Installation
 
 Python 3.9 or newer is required. To install RC1, choose one of these commands.
 
@@ -26,9 +114,64 @@ conda install -c conda-forge -c ionbus "ionbus-parquet-cache=2.0.0.0rc1"
 
 For a local candidate build, pass the wheel path to `python -m pip install`.
 
-[Upgrading an existing 1.x cache](UPGRADING.md)
+Import the package in Python.
 
-## Quick start
+```python
+import ionbus_parquet_cache
+```
+
+[Upgrading an existing 1.x cache](UPGRADING.md) · [Release instructions](RELEASING.md)
+
+## What is this library?
+
+Use this library for large Parquet datasets with these needs.
+
+- **Growth over time** (daily market data, log files, sensor readings)
+- **Versioning** (track what data looked like at any point in time)
+- **Multiple locations** (local SSD, team share, firm-wide storage)
+- **Incremental updates** (add new data without rewriting everything)
+
+These concepts appear throughout the examples.
+
+| Concept | What it means |
+|---------|---------------|
+| **Snapshot** | A versioned view of your dataset at a point in time |
+| **Date partition** | Data is organized by year, quarter, month, week, or day |
+| **DataSource** | A class you write to fetch data from your source (API, database, files) |
+| **Cache** | A directory containing datasets and their metadata |
+| **Site** | A collection of independent caches described by a shared catalog |
+
+## Quick Start
+
+### Reading an existing dataset
+
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+# Point to your cache directory
+registry = CacheRegistry.instance(my_cache="/path/to/cache")
+
+# Read data into a pandas DataFrame
+df = registry.read_data(
+    "md.futures_daily",
+    start_date="2024-01-01",
+    end_date="2024-03-31",
+)
+```
+
+### Creating and updating datasets
+
+Save a [DataSource](#writing-a-datasource) in the cache’s `code/` directory and describe it in a [YAML configuration](#yaml-configuration).
+
+```bash
+# Create the dataset
+ionbus-cache create /path/to/cache/yaml/my_dataset.yaml my_dataset
+
+# Update it using the saved configuration
+ionbus-cache update /path/to/cache my_dataset
+```
+
+### Try it with a temporary cache
 
 This example creates a temporary cache, writes two days of prices, imports
 a reference table and reads both by cache alias. It needs no external data.
@@ -86,354 +229,10 @@ by calendar date and optionally by other columns. The date column is Arrow
 `date32`. A **non-dated dataset** imports a complete Parquet file or Hive
 directory on each refresh.
 
-## Snapshots and writers
-
-A dataset's `latest` file selects an immutable manifest at
-`_meta_data/<ID>.parquet`. The manifest lists every data file needed by
-that snapshot. Several snapshots can share a file. Optional provenance
-lives at `_provenance/<ID>.json`. Normal opens read the pointer and manifest
-without listing the history.
-
-**Assign one writer per dataset.** Different datasets can update concurrently.
-Serialize updates, imports, incoming syncs, repair, cleanup, restore and
-rename for the same dataset. An optional update lock does not coordinate
-all these operations. Allow readers time to finish before retiring history.
-
-An open dataset stays pinned. Check `is_update_available()` or call
-`refresh()` to advance it. If `latest` is missing or corrupt, open a known
-ID with `snapshot=...` or request a read-only scan with
-`ignore_latest=True`. Review the [repair procedure](docs/design/local_reference.md#low-level-storage)
-before rebuilding the pointer.
-
-## Read a hosted snapshot (RC2 development)
-
-### HTTP and HTTPS
-
-Install `fsspec` and `aiohttp` alongside the development package to use
-the low-level HTTP reader. It accepts a cache root URL, a dataset name
-and either `"dated"` or `"non-dated"`.
-
-```python
-from ionbus_parquet_cache.http_snapshots import HttpSnapshots
-
-prices = HttpSnapshots("https://example.org/market", "Daily_prices", "dated")
-selected = prices.open()
-frame = prices.read_data(selected, columns=["Date", "Close"])
-provenance = prices.read_provenance(selected)
-```
-
-The initial open fetches `latest` and the selected manifest. Reuse
-`selected` to keep reading the same snapshot. Call `open()` again to
-check for a newer one, or `open("0T4DW00")` to bypass the pointer.
-Directory listing and HEAD access are unnecessary. Serve immutable
-Parquet files with byte-range support and no content encoding. Use
-the final URL because the reader rejects redirects. Only HTTPS accepts
-a custom async `get_client` factory returning an aiohttp session.
-
-### S3
-
-Use a PyArrow build with S3 support. The reader uses the AWS SDK's
-credential discovery by default. Public buckets can use `anonymous=True`.
-For a custom endpoint such as Cloudflare R2, pass a configured
-`pyarrow.fs.S3FileSystem` as `filesystem=`. Keep credentials out of the URL.
-
-```python
-from ionbus_parquet_cache.s3_snapshots import S3Snapshots
-
-prices = S3Snapshots("s3://example-bucket/market", "Daily_prices", "dated")
-selected = prices.open()
-frame = prices.read_data(selected, columns=["Date", "Close"])
-calendar = S3Snapshots("s3://example-bucket/market", "calendar", "non-dated")
-table = calendar.dataset(calendar.open()).to_table()
-```
-
-Ordinary reads use object metadata and byte-range requests without
-listing the bucket. A 403 can mean either denied access or a missing
-object when listing is unavailable. Supply a known ID with
-`prices.open("0T4DW00")` to bypass `latest`. Only the explicit recovery
-scan `prices.open(ignore_latest=True)` needs permission to list the
-dataset's `_meta_data/` prefix. It leaves the pointer unchanged.
-
-### Google Cloud Storage
-
-Use a PyArrow build with `pyarrow.fs.GcsFileSystem`. The reader uses
-Google Application Default Credentials. Pass `anonymous=True` for a
-public bucket or `filesystem=` for a configured PyArrow filesystem.
-No separate `gcsfs` installation is needed for these reads or pulls.
-
-```python
-from ionbus_parquet_cache.gcs_snapshots import GCSSnapshots
-
-prices = GCSSnapshots("gs://example-bucket/market", "Daily_prices", "dated")
-frame = prices.read_data(prices.open())
-```
-
-Reading the current snapshot or a known ID requires only object access.
-Use `prices.open(ignore_latest=True)` to scan manifests with listing
-permission if the pointer is missing or damaged. This leaves the remote
-pointer unchanged. GCS has been tested against a simulated bucket only.
-
-### Hosted caches in CacheRegistry
-
-Register a hosted root just like a local directory. Registration makes no
-network requests. Use an explicit alias or `cache_name=` to read it.
-
-```python
-from ionbus_parquet_cache import CacheRegistry, DatasetType
-
-registry = CacheRegistry()
-registry.add_cache("web", "https://example.org/market")
-registry.add_cache("archive", "s3://example-bucket/market")
-prices = registry.read_data("web:Daily_prices", columns=["Date", "Close"])
-older = registry.read_data("archive:Daily_prices", snapshot="0T4DW00")
-calendar = registry.get_dataset("archive:calendar", dataset_type=DatasetType.NON_DATED)
-```
-
-Pass `get_client=` for HTTPS or `filesystem=` or `anonymous=True` for S3
-or GCS to `add_cache` using the same options as the readers above. A lookup tries
-the dated path first. If a missing object returns 403, specify the type
-as shown for `calendar` to avoid probing the dated path.
-
-Hosted datasets are read-only. Normal reads stay pinned until `refresh()`
-or `registry.refresh_all()`. An explicit snapshot bypasses `latest` and
-leaves the pin unchanged. Discovery and summary across caches remain local.
-
-### Pull hosted snapshots for offline use
-
-```bash
-ionbus-cache sync pull https://example.org/market /data/copy --dataset Daily_prices --dry-run
-ionbus-cache sync pull https://example.org/market /data/copy --dataset Daily_prices
-ionbus-cache sync pull gs://example-bucket/market /data/copy --dataset Daily_prices
-ionbus-cache sync pull s3://example-bucket/market /data/copy --dataset calendar --kind non-dated
-```
-
-Name the datasets with `--dataset` or a [sync YAML mapping](docs/design/local_reference.md).
-By default a hosted pull fetches only the latest manifest and any missing
-files it references. Use `--snapshot 0T4DW00` to select a specific ID.
-Neither requires listing. The pull checks matching IDs for conflicts
-within the selection and keeps older local snapshots. It skips unselected
-upstream manifests, so it cannot warn about local corrections in those
-snapshots. Keep independent edits in a separate dataset.
-
-S3 and GCS support `--all-snapshots` with listing permission and
-`--anonymous` for public buckets. For a custom endpoint, pass a configured
-`filesystem=` to `ionbus_parquet_cache.local_sync.sync_local` in Python.
-HTTPS accepts `get_client=` there too.
-
-A pull stages new files in the system temporary directory and checks their
-sizes and checksums before publishing the original manifest and updating
-`latest` locally. Allow temporary space for the new files across all selected
-datasets. Existing data and provenance with matching paths and sizes are
-reused. Use `--verify` to download and recheck them against the manifest.
-A dry run reads metadata and provenance and skips data downloads unless
-you request verification.
-
-Hosted pulls include the snapshot's embedded metadata and referenced
-files. Separate `yaml/` and `code/` directories, push and `--delete` remain
-local-only.
-
-## Multiple caches and sites
-
-A site can publish one DuckDB catalog describing several independent
-caches. The catalog advertises datasets and expected update schedules.
-Each dataset publishes its own snapshots without rewriting the catalog.
-See [publish a site catalog](docs/design/local_reference.md#publish-a-site-catalog).
-
-### Search site catalogs offline
-
-Set `IBU_PARQUET_CATALOG` to the local DuckDB file that combines your
-sites. Keep `IBU_PARQUET_CACHE` for ordinary cache search paths. Import a
-trusted catalog by local path, HTTP(S) URL, S3 URI or GCS URI.
-
-```bash
-export IBU_PARQUET_CATALOG="$HOME/.ionbus/catalog.duckdb"
-ionbus-cache catalog refresh https://example.org/catalog.duckdb
-ionbus-cache catalog list
-ionbus-cache catalog search prices
-```
-
-Search matches names, descriptions and tags. Each result shows its
-alias, which defaults to `<site_id>_<cache_id>`. For a site called
-`example` with a cache called `market`, use the alias directly.
-
-```python
-from ionbus_parquet_cache import CacheRegistry
-
-registry = CacheRegistry.instance()
-print(registry.search("prices"))
-prices = registry.read_data("example_market:Daily_prices")
-registry.pull("example_market:Daily_prices", "/data/copy")
-```
-
-Creating a registry and reading an ordinary local cache leave the catalog
-unopened. Searches and automatic alias lookups use read-only connections,
-so parallel workers can share a read-only catalog. Only an explicit
-`refresh` or `register` operation needs write access. Keep these operations
-in one process and outside long-running catalog queries. Connections retry
-briefly if another process holds a conflicting lock.
-
-Imported caches require an alias even when their files are local. If both dataset kinds
-have the same name, dated wins by default. Pass
-`dataset_type=DatasetType.NON_DATED` to select the other one after
-importing `DatasetType` from `ionbus_parquet_cache`.
-
-Use `ionbus-cache catalog refresh --all` to refresh all previously imported
-sites. A failed refresh preserves that site's previous listings. Snapshot
-updates use the dataset's own `latest`, so daily reads and pulls do not
-require a catalog refresh.
-
-If a trusted site moves, supply the new catalog address and the existing
-site ID. For example, to move the site named `example`, run
-
-```bash
-ionbus-cache catalog refresh https://new.example.org/catalog.duckdb --relocate example
-```
-
-In Python use `catalog.refresh(new_url, relocate="example")`. The site ID
-must match. A successful move preserves aliases and resolves unchanged
-relative cache paths under the new location. A failed move keeps the
-previous listings. Supply credentials separately for the new endpoint.
-
-`registry.pull("example_market:Daily_prices", "/data/copy")` also works
-when the catalog points to a local directory. Local pulls follow the
-usual local sync defaults, including cache-wide YAML and code. Pass
-`include_yaml=False, include_code=False` to omit those directories.
-The pull selects just the listed dataset kind and defaults to its latest
-snapshot.
-
-An explicit `CacheRegistry(catalog="my_sites.duckdb")` or
-`CacheRegistry.instance(catalog="my_sites.duckdb")` overrides the environment.
-The CLI equivalent is `ionbus-cache catalog --catalog my_sites.duckdb list`.
-Without either setting the registry operates without federation.
-
-### Optional aliases and authentication
-
-Use `registry.catalog.register(registry, "example", "market", alias="us")`
-to save a shorter alias or resolve a collision between generated aliases.
-Then use `us:Daily_prices`. Explicitly configured cache paths take precedence
-over automatic catalog aliases.
-
-Relative roots resolve under the catalog directory. For an address outside
-that directory or a changed cache address, explicitly approve a root.
-
-```python
-registry.catalog.register(registry, "example", "market", alias="us", root="/data/market")
-```
-
-The catalog remembers this choice across sessions while the site and its
-advertised cache address stay unchanged. Reapprove a custom root after
-relocation or a change to the listing.
-For hosted roots under the site directory, `registry.catalog.refresh(url, ...)`
-accepts `get_client=` for HTTPS and `filesystem=` or `anonymous=True` for S3 or GCS.
-These settings stay in memory. Pass them directly to `register` when
-reopening offline, using an explicit root, or accessing a private cache
-from a public listing. Repeat manual registration after a listing change.
-
-### Local search order
-
-Register local roots with `registry.add_cache(alias, path)`. You can also set
-`IBU_PARQUET_CACHE="local|/data/local,team|/data/team"` before creating a registry.
-An alias such
-as `site_a_market_data_cache` is a local choice. Use `alias:dataset` to
-select one cache. For unqualified names the registry checks local caches in
-registration order, looking for a dated dataset first within each cache.
-An unavailable root raises an error. You can also pass `cache_name=` with
-an unqualified name.
-
-## Command-line interface
-
-Run `ionbus-cache --help` to list commands and `ionbus-cache sync --help`
-for help with a particular command. From a source checkout, run
-`python -m ionbus_parquet_cache` from the parent directory in place of
-`ionbus-cache`.
-
-The [local guide](docs/design/local_reference.md) includes a reproducible
-example site and complete command sequences.
-
-| Task | Command | Behavior |
-|---|---|---|
-| Convert a trusted 1.x cache | `ionbus-cache convert` | Writes a separate 2.0 cache |
-| Create or reconfigure | `ionbus-cache create` | Reads a trusted YAML file |
-| Update | `ionbus-cache update` | Uses saved configuration |
-| Import reference data | `ionbus-cache import` | Publishes a complete snapshot |
-| Copy between roots | `ionbus-cache sync` | Takes source first for both push and pull |
-| Materialize a dated subset | `ionbus-cache subset` | Uses a YAML selection |
-| Recover a pointer | `ionbus-cache repair` | Verifies the newest manifest with `--rebuild-latest` |
-| Retire history | `ionbus-cache cleanup` | Previews unless given `--apply` |
-| Trim, undo a trim or roll back | `ionbus-cache restore` | Previews a new snapshot unless given `--apply` |
-| Rename | `ionbus-cache rename` | Previews unless given `--apply` |
-| Import and search site listings | `ionbus-cache catalog` | Uses the local combined catalog |
-| Publish listings | `ionbus-cache publish` | Builds a DuckDB file from site and listing YAML |
-
-```bash
-ionbus-cache create /data/market/yaml/prices.yaml Daily_prices --dry-run
-ionbus-cache update /data/market Daily_prices --dry-run
-ionbus-cache sync pull /data/market /data/copy --dataset Daily_prices --dry-run
-ionbus-cache cleanup /data/market Daily_prices --keep-last 5 --grace-seconds 3600
-```
-
-Review source and cleaner code before running a YAML creation or update,
-even with `--dry-run`. Sync copies `yaml/` and `code/` by default without
-executing them. Use `--no-yaml` or `--no-code` to exclude those directories.
-Saved configuration still travels in the manifest. Matching immutable data
-and provenance files with the same path and size skip hashing by default.
-Use `--verify` for a full checksum check of selected files. See
-[sync conflicts and renames](docs/design/local_reference.md#local-sync).
-
-## Python reference
-
-- [Reading data](#reading-data), [filters](filtering.md) and [history](#snapshot-history-and-provenance)
-- [Writing a DataSource](#writing-a-datasource) and [credentials](#credentials-and-secrets)
-- [YAML configuration](#yaml-configuration) and [data cleaning](#data-cleaning)
-- [Instrument hash bucketing](#instrument-hash-bucketing)
-
 ## Reading Data
 
 The following examples assume an existing cache with a dated
 `md.futures_daily` dataset and a non-dated `ref.instrument_master` dataset.
-
-### Pandas calendar dates
-
-In the development version after RC1, `read_data(date_mode=None)` checks
-`IBU_PARQUET_DATE_MODE` on every read. An explicit argument takes priority.
-An empty or whitespace-only environment variable counts as unset.
-The default is `arrow` on pandas 2.0 and newer and `datetime` on pandas 1.x.
-The setting applies to every Arrow calendar date column in
-dated and non-dated datasets. Timestamp columns keep their usual types.
-
-| Mode | pandas representation | When to use it |
-|---|---|---|
-| `arrow` | Arrow-backed dates with `.dt` access and Python date scalars | Calendar arithmetic on pandas 2.0 or newer |
-| `datetime` | Timezone-naive `datetime64` at midnight | Comparisons with pandas timestamps |
-| `python` | Python `datetime.date` objects | Code expecting object columns |
-
-**Match the comparison value to the column type.** Comparing an Arrow date
-to a `pd.Timestamp` or an ISO date string can silently return no matches.
-Comparing a pandas datetime column to a Python `date` can do the same.
-
-```python
-from datetime import date
-import pandas as pd
-
-# Arrow dates on pandas 2+ and Python dates both compare with date objects.
-prices = registry.read_data("market:Daily_prices", date_mode="arrow")
-selected = prices[prices.Date == date(2024, 1, 3)]
-
-# Use datetime for timestamp comparisons, joins with datetime columns or resampling.
-prices = registry.read_data("market:Daily_prices", date_mode="datetime")
-selected = prices[prices.Date == pd.Timestamp("2024-01-03")]
-```
-
-For a single day, you can also filter during the read with
-`start_date="2024-01-03", end_date="2024-01-03"` in any mode.
-To use pandas datetimes by default, set this in your shell.
-
-```bash
-export IBU_PARQUET_DATE_MODE=datetime
-```
-
-An unsupported value raises a validation error. This choice changes only
-pandas output. It leaves stored files, Arrow tables and Polars reads unchanged.
 
 ### Basic reading
 
@@ -589,6 +388,49 @@ lf = pl.scan_pyarrow_dataset(dataset)
 df = lf.collect()
 ```
 
+### Pandas calendar dates
+
+In the development version after RC1, `read_data(date_mode=None)` checks
+`IBU_PARQUET_DATE_MODE` on every read. An explicit argument takes priority.
+An empty or whitespace-only environment variable counts as unset.
+The default is `arrow` on pandas 2.0 and newer and `datetime` on pandas 1.x.
+The setting applies to every Arrow calendar date column in
+dated and non-dated datasets. Timestamp columns keep their usual types.
+
+| Mode | pandas representation | When to use it |
+|---|---|---|
+| `arrow` | Arrow-backed dates with `.dt` access and Python date scalars | Calendar arithmetic on pandas 2.0 or newer |
+| `datetime` | Timezone-naive `datetime64` at midnight | Comparisons with pandas timestamps |
+| `python` | Python `datetime.date` objects | Code expecting object columns |
+
+**Match the comparison value to the column type.** Comparing an Arrow date
+to a `pd.Timestamp` or an ISO date string can silently return no matches.
+Comparing a pandas datetime column to a Python `date` can do the same.
+
+```python
+from datetime import date
+import pandas as pd
+
+# Arrow dates on pandas 2+ and Python dates both compare with date objects.
+prices = registry.read_data("md.futures_daily", date_mode="arrow")
+selected = prices[prices.Date == date(2024, 1, 3)]
+
+# Use datetime for timestamp comparisons, joins with datetime columns or resampling.
+prices = registry.read_data("md.futures_daily", date_mode="datetime")
+selected = prices[prices.Date == pd.Timestamp("2024-01-03")]
+```
+
+For a single day, you can also filter during the read with
+`start_date="2024-01-03", end_date="2024-01-03"` in any mode.
+To use pandas datetimes by default, set this in your shell.
+
+```bash
+export IBU_PARQUET_DATE_MODE=datetime
+```
+
+An unsupported value raises a validation error. This choice changes only
+pandas output. It leaves stored files, Arrow tables and Polars reads unchanged.
+
 ### Checking for updates
 
 ```python
@@ -725,6 +567,192 @@ df = registry.read_data("ref.instrument_master")
 
 # Read from a specific historical snapshot
 df = registry.read_data("ref.instrument_master", snapshot="0T4DW00")
+```
+
+## Dataset Types
+
+### DatedParquetDataset (DPD)
+
+For time-series data that grows over time. Data is partitioned by date (year, quarter, month, week, or day) and optionally by additional columns.
+
+Examples include daily prices, minute bars, trade logs and sensor readings.
+
+```python
+# Reading a DPD
+dpd = registry.get_dataset("md.futures_daily")
+df = dpd.read_data(start_date="2024-01-01", end_date="2024-03-31")
+```
+
+### NonDatedParquetDataset (NPD)
+
+For reference/static data that is replaced entirely on each update. No date partitioning.
+
+Examples include an instrument master, exchange calendars and lookup tables.
+
+```python
+# Reading an NPD
+npd = registry.get_dataset("ref.instrument_master")
+df = npd.read_data()
+```
+
+Import externally produced NPD snapshots from a parquet file or directory:
+
+```bash
+ionbus-cache import \
+    /path/to/cache ref.instrument_master /source/instruments.parquet
+```
+
+Attach optional notes, annotations, column descriptions, and explicit
+provenance when importing:
+
+```bash
+ionbus-cache import \
+    /path/to/cache ref.instrument_master /source/instruments.parquet \
+    --info-file /source/instruments.info.yaml \
+    --provenance-file /source/instruments.provenance.yaml
+```
+
+### Search order and naming conventions
+
+For an unqualified name like `md.futures_daily`, the registry checks local
+caches in registration order. Within each cache it tries the dated dataset
+first, then the non-dated dataset. A non-dated match in the first cache
+therefore wins over a dated match in the second. An unavailable local root
+raises an error. Use an explicit alias for a hosted cache.
+
+A prefix can help distinguish datasets with similar names.
+
+| Prefix | Description | Example |
+|--------|-------------|---------|
+| `md.` | Market data | `md.futures_daily`, `md.equity_prices` |
+| `ref.` | Reference/static data | `ref.instrument_master`, `ref.exchange_calendar` |
+| `der.` | Derived/computed data | `der.volatility_surface`, `der.risk_factors` |
+| `alt.` | Alternative data | `alt.sentiment_scores`, `alt.weather` |
+
+### Specifying dataset type
+
+Pass `dataset_type` to `get_dataset()` to restrict the search to one type.
+Then read from the returned dataset.
+
+```python
+from ionbus_parquet_cache import CacheRegistry, DatasetType
+
+registry = CacheRegistry.instance(cache="/path/to/cache")
+
+# Only search for dated datasets
+dpd = registry.get_dataset("md.prices", dataset_type=DatasetType.DATED)
+
+# Only search for non-dated datasets
+npd = registry.get_dataset("ref.instruments", dataset_type=DatasetType.NON_DATED)
+
+# Then read from the specific dataset
+df = dpd.read_data(start_date="2024-01-01")
+```
+
+## Using Multiple Caches
+
+Register local directories in priority order. To read from a particular
+cache, qualify the name with its alias or pass `cache_name=`.
+
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+registry = CacheRegistry.instance(
+    local="/data/cache",
+    team="/mnt/team/cache",
+    firm="gs://my-bucket/parquet-cache",
+)
+
+# First local match
+df = registry.read_data("md.futures_daily", start_date="2024-01-01")
+
+# Summary of datasets in local caches
+print(registry.data_summary())
+
+# Choose a cache explicitly
+team_prices = registry.read_data("team:md.futures_daily")
+firm_prices = registry.read_data("md.futures_daily", cache_name="firm")
+```
+
+### Auto-loading caches from an environment variable
+
+Set `IBU_PARQUET_CACHE` to pre-register caches without any code change. The
+registry reads this variable on first instantiation.
+
+Format: `name|location,name|location`
+
+```bash
+# Local paths
+export IBU_PARQUET_CACHE="local|/data/cache,team|/mnt/team/cache"
+
+# Mix of local and GCS
+export IBU_PARQUET_CACHE="local|/data/cache,prod|gs://my-bucket/parquet-cache"
+```
+
+```python
+# No arguments needed — caches loaded from IBU_PARQUET_CACHE automatically
+registry = CacheRegistry.instance()
+df = registry.read_data("md.futures_daily")
+```
+
+### Hosted caches and site catalogs
+
+Use [Hosted Caches](#hosted-caches) to read from HTTP, HTTPS, S3 or GCS
+when you know the cache root. If a site publishes a catalog, see
+[Federated Catalogs](#federated-catalogs) to search for datasets offline
+and register caches by site and name.
+
+## Updating Data
+
+**Assign one writer per dataset.** Different datasets can update concurrently.
+Serialize updates, imports, incoming syncs, repair, cleanup, restore and
+rename for the same dataset. An optional update lock does not coordinate
+all these operations. Allow readers time to finish before retiring history.
+
+Use `ionbus-cache create` to configure a dated dataset, `ionbus-cache update`
+to refresh it, and [`ionbus-cache import`](#ionbus-cache-import) to replace a
+reference table. Run updates locally. Review source and cleaner code before
+running a YAML creation or update, even with `--dry-run`.
+
+### Creating a new dataset (from YAML)
+
+```bash
+# Create a specific dataset defined in YAML
+ionbus-cache create /path/to/config.yaml md.futures_daily
+
+# Create all datasets defined in the YAML file
+ionbus-cache create /path/to/config.yaml
+```
+
+### Routine updates (from metadata)
+
+After creation, the snapshot stores the configuration for routine updates.
+
+```bash
+# Update all existing datasets
+ionbus-cache update /path/to/cache
+
+# Update specific dataset
+ionbus-cache update /path/to/cache md.futures_daily
+
+# Preview without making changes
+ionbus-cache update /path/to/cache --dry-run --verbose
+```
+
+### Backfill (add historical data)
+
+```bash
+# Fetch data back to 2020 (preserves existing data)
+ionbus-cache update /path/to/cache md.futures_daily \
+    --backfill --start-date 2020-01-01
+```
+
+### Restate (fix bad data)
+
+```bash
+# Replace data for a date range
+ionbus-cache update /path/to/cache md.futures_daily \
+    --restate --start-date 2024-01-15 --end-date 2024-01-20
 ```
 
 ## Writing a DataSource
@@ -1384,3 +1412,744 @@ keeps the previous snapshot. This also applies to restatements.
 This behavior applies both in non-bucketed and bucketed datasets. In bucketed
 mode, the base class short-circuits immediately when a bucket has no instruments
 for a period — `get_data_for_bucket()` is never called.
+
+## Update Operations
+
+### Snapshots and writers
+
+A dataset's `latest` file selects an immutable manifest at
+`_meta_data/<ID>.parquet`. The manifest lists every data file needed by
+that snapshot. Several snapshots can share a file. Optional provenance
+lives at `_provenance/<ID>.json`. Normal opens read the pointer and manifest
+without listing the history.
+
+An open dataset stays pinned. Check `is_update_available()` or call
+`refresh()` to advance it. If `latest` is missing or corrupt, open a known
+ID with `snapshot=...` or request a read-only scan with
+`ignore_latest=True`. Review the [repair procedure](docs/design/local_reference.md#low-level-storage)
+before rebuilding the pointer.
+
+### Temp directory
+
+A dated update stages partition files under `<dataset>/_tmp_<suffix>/`.
+You can monitor progress there. The writer moves the files into place on
+the same filesystem before publishing the manifest and replacing `latest`.
+The temporary directory is normally removed on success or failure. After an
+interruption, confirm the writer has stopped before removing its staging
+directory.
+
+### Update lock
+
+With `use_update_lock=True`, `update()` writes a `<name>_update.lock` file and
+removes it on completion. If a second process tries to update the same dataset
+while a lock exists, it raises `UpdateLockedError` immediately with the locking
+host, PID, age, and instructions for clearing it:
+
+```
+UpdateLockedError: Dataset 'eod_prices_bucketed' is locked for update.
+  Lock file : /path/to/cache/eod_prices_bucketed/eod_prices_bucketed_update.lock
+  Locked by : my-host.local (PID 12345)
+  Started   : 2026-04-19T10:30:00 (2.3 minutes ago)
+
+  To remove the lock and allow new updates:
+    Shell : rm /path/to/.../eod_prices_bucketed_update.lock
+    Python: dpd.clear_update_lock(force=True)
+```
+
+Confirm that the writer has stopped before clearing a stale lock.
+
+```python
+dpd.clear_update_lock()          # checks PID is dead first (same host only)
+dpd.clear_update_lock(force=True)  # unconditional
+```
+
+**Configuration options:**
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `lock_dir` | `None` (dataset dir) | Override local lock file location. Useful when the local dataset directory is read-only. Lock filename is `<name>_update.lock` within this directory. `gs://` lock dirs are rejected until GCS-backed locking exists. |
+| `use_update_lock` | `False` | Set to `True` to opt into local update locking. Local locks coordinate only processes sharing the same lock directory; they do not provide a global lock across VMs or GCS sync jobs. |
+
+## CLI Tools
+
+Run `ionbus-cache --help` to list commands and `ionbus-cache sync --help`
+for help with a particular command. From a source checkout, run
+`python -m ionbus_parquet_cache` from the parent directory in place of
+`ionbus-cache`.
+
+The [local guide](docs/design/local_reference.md) includes a reproducible
+example site and complete command sequences.
+
+| Task | Command | Behavior |
+|---|---|---|
+| Convert a trusted 1.x cache | `ionbus-cache convert` | Writes a separate 2.0 cache |
+| Create or reconfigure | `ionbus-cache create` | Reads a trusted YAML file |
+| Update | `ionbus-cache update` | Uses saved configuration |
+| Import reference data | `ionbus-cache import` | Publishes a complete snapshot |
+| Copy between roots | `ionbus-cache sync` | Takes source first for both push and pull |
+| Materialize a dated subset | `ionbus-cache subset` | Uses a YAML selection |
+| Recover a pointer | `ionbus-cache repair` | Verifies the newest manifest with `--rebuild-latest` |
+| Retire history | `ionbus-cache cleanup` | Previews unless given `--apply` |
+| Trim, undo a trim or roll back | `ionbus-cache restore` | Previews a new snapshot unless given `--apply` |
+| Rename | `ionbus-cache rename` | Previews unless given `--apply` |
+| Import and search site listings | `ionbus-cache catalog` | Uses the local combined catalog |
+| Publish listings | `ionbus-cache publish` | Builds a DuckDB file from site and listing YAML |
+
+### ionbus-cache create
+
+Create new datasets or update existing ones using YAML configuration.
+
+The first argument is the path to the YAML file. The second optional argument
+is the dataset name. The cache directory is determined from the YAML file
+(via `cache_dir` key) or defaults to one directory up from the YAML file.
+
+```bash
+# Create/update all datasets defined in YAML
+ionbus-cache create /path/to/config.yaml
+
+# Create/update a specific dataset
+ionbus-cache create /path/to/config.yaml md.futures_daily
+
+# Specify date range for initial load
+ionbus-cache create /path/to/config.yaml \
+    --start-date 2024-01-01 --end-date 2024-03-31
+
+# Preview without making changes
+ionbus-cache create /path/to/config.yaml --dry-run --verbose
+
+# Update using a different DataSource but keep existing cache configuration
+ionbus-cache create /path/to/alt_source.yaml md.futures_daily \
+    --preserve-config
+```
+
+The `--preserve-config` option keeps the existing cache structure (date_partition, partition_columns, etc.) and only uses the YAML file for the DataSource definition. This is useful when you want to update a cache using a different data provider without changing how the data is partitioned or organized.
+
+### ionbus-cache update
+
+Update existing datasets using stored metadata (no YAML files needed).
+
+The first argument is the cache directory. The second optional argument
+is the dataset name.
+
+```bash
+# Update all datasets with new data
+ionbus-cache update /path/to/cache
+
+# Update a specific dataset
+ionbus-cache update /path/to/cache md.futures_daily
+
+# Backfill historical data
+ionbus-cache update /path/to/cache \
+    --backfill --start-date 2020-01-01
+
+# Restate (fix bad data)
+ionbus-cache update /path/to/cache \
+    --restate --start-date 2024-01-15 --end-date 2024-01-20
+
+# Update specific instruments only
+ionbus-cache update /path/to/cache \
+    --instruments ES,NQ
+
+# Preview without making changes
+ionbus-cache update /path/to/cache --dry-run --verbose
+```
+
+### ionbus-cache subset
+
+Create a local dated dataset from a filtered snapshot in another local
+cache. For a hosted dataset, [pull the source snapshot](#pull-hosted-snapshots-for-offline-use)
+first. For example, keep only the ETFs you follow from a larger equities
+dataset. Save this selection as `etfs.subset.yaml`.
+
+```yaml
+source_cache: /data/market
+dest_cache: /data/subsets
+
+datasets:
+  md.equities_daily:
+    dest_name: md.etfs_daily
+    source_snapshot: latest
+    start_date: 2020-01-01
+    instruments_file: etfs.txt
+    columns: [date, month, instrument_id, close]
+```
+
+Keep the YAML file to refresh the subset. Give the subset its own name
+to distinguish it from the complete dataset. The instrument list in
+`etfs.txt` is resolved relative to the specification file.
+
+```bash
+# Create or update all local subsets in the spec
+ionbus-cache subset etfs.subset.yaml
+
+# Preview actions without writing
+ionbus-cache subset etfs.subset.yaml --dry-run --verbose
+
+# Process one dataset entry
+ionbus-cache subset etfs.subset.yaml \
+    --dataset md.equities_daily
+```
+
+Re-running the same spec is idempotent: if the resolved source snapshot and
+effective spec hash match the latest local subset provenance, the command skips
+publishing a new snapshot unless `--force` is supplied. The effective hash uses
+the normalized contents of `instruments_file`, so changing that file changes the
+planned local subset even when the path stays the same.
+
+Column projections must include the inherited DPD layout columns: `date_col`,
+`partition_columns`, `instrument_column` when configured, and `sort_columns`.
+The destination keeps the source layout, including date partitioning, instrument
+bucketing, sort columns, and row group size.
+
+Partition columns are structural: they must be available during
+materialization, but normal DPD layout rules may store them in directory names
+rather than in each parquet file. If a subset matches zero rows, no destination
+snapshot is published.
+
+### ionbus-cache import
+
+Import a parquet file or directory as a complete `NonDatedParquetDataset`
+snapshot. Use this when reference/static data has already been produced outside
+the parquet cache and should be stored under a cache-managed NPD name.
+
+```bash
+# Import one parquet file
+ionbus-cache import \
+    /path/to/cache ref.instrument_master /source/instruments.parquet
+
+# Import a directory containing parquet files
+ionbus-cache import \
+    /path/to/cache ref.exchange_calendar /source/exchange_calendar/
+
+# Import with snapshot info and explicit provenance
+ionbus-cache import \
+    /path/to/cache ref.instrument_master /source/instruments.parquet \
+    --info-file /source/instruments.info.yaml \
+    --provenance-file /source/instruments.provenance.yaml
+
+# Preview without copying
+ionbus-cache import \
+    /path/to/cache ref.instrument_master /source/instruments.parquet \
+    --dry-run
+
+# Skip per-file footer checks for a trusted source
+ionbus-cache import /path/to/cache ref.instrument_master /source/instruments.parquet \
+    --skip-validation
+```
+
+The importer still needs the schema when you use `--skip-validation`.
+The destination must be a local cache.
+
+`--info-file` is an optional strict YAML mapping with only these top-level
+keys: `notes`, `annotations`, and `column_descriptions`. Missing fields carry
+forward from the previous NPD snapshot. Unknown keys are errors. Notes may be
+long YAML block strings; there are intentionally no per-field CLI flags.
+
+```yaml
+notes: |
+  Long human notes are fine.
+
+annotations:
+  vendor: example
+
+column_descriptions:
+  instrument_id: Quiet symbology_v2 listing-level UUID.
+  vendor_symbol: Vendor ticker-like symbol.
+```
+
+`--provenance-file` is a separate YAML mapping for explicit per-snapshot
+provenance. It never carries forward from the previous NPD snapshot.
+
+### ionbus-cache cleanup
+
+Keep the last five snapshots of a local dataset and give readers an hour
+after the last change to `latest` to finish. Choose a grace period that
+covers your longest read. The first command previews the files to retire.
+
+```bash
+ionbus-cache cleanup /data/cache md.futures_daily --keep-last 5 --grace-seconds 3600
+ionbus-cache cleanup /data/cache md.futures_daily --keep-last 5 --grace-seconds 3600 --apply
+```
+
+Cleanup preserves every file referenced by **any retained snapshot**.
+For example, if the last five snapshots all use a partition written two
+years ago, that file stays. Use `--snapshot ID` instead of `--keep-last`
+to retire a specific historical snapshot. Add `--non-dated` for a reference
+table. See [cleanup details](docs/design/local_reference.md#clean-up-local-v2-history).
+
+### ionbus-cache sync
+
+Both `pull` and `push` take the source first and destination second.
+By default, sync copies the latest snapshot of each selected dataset
+and preserves older snapshots at the destination.
+
+```bash
+# Preview a working copy of one dataset
+ionbus-cache sync pull /team/cache /data/cache --dataset md.futures_daily --dry-run
+
+# Fetch just the latest snapshot and its files
+ionbus-cache sync pull /team/cache /data/cache --dataset md.futures_daily
+
+# Copy a specific older version without moving a newer local pointer back
+ionbus-cache sync pull /team/cache /data/cache --dataset md.futures_daily --snapshot 0T4DW00
+
+# Copy all retained history to another local directory
+ionbus-cache sync push /data/cache /archive/cache --all-snapshots
+```
+
+Local transfers include `yaml/` and `code/` by default. Use `--no-yaml`
+or `--no-code` to omit them. Saved configuration travels in the manifest.
+Sync copies code without executing it. Review it before running updates.
+[Hosted pulls](#pull-hosted-snapshots-for-offline-use) require named datasets
+and copy only the files referenced by the selected snapshots.
+
+Matching immutable data and provenance files with the same path and size
+skip hashing by default. Use `--verify` to recheck the selected files on
+both sides. If a transfer reports a conflict, review the
+[conflict rules](docs/design/local_reference.md#review-conflicts-before-writing)
+before using `--force`. Conflicting manifests with the same ID stop the transfer.
+
+For repeated transfers, save the names and roots in a file such as
+`market-sync.yaml`. Here the local copy has a different name.
+
+```yaml
+source_cache: /team/cache
+dest_cache: /data/cache
+datasets:
+  md.futures_daily: {dest_name: md.team_futures}
+  ref.instrument_master: {}
+include_code: false
+```
+
+```bash
+ionbus-cache sync pull --config market-sync.yaml --dry-run
+ionbus-cache sync pull --config market-sync.yaml
+```
+
+To retire snapshots removed from the source, review
+[mirroring historical removals](docs/design/local_reference.md#mirror-historical-removals).
+
+### Sync Functions
+
+Use `sync_local()` from a notebook or scheduled Python job. A list keeps
+the dataset names. A dictionary maps source names to destination names.
+
+```python
+from ionbus_parquet_cache.local_sync import sync_local
+
+paths = sync_local(
+    "/team/cache",
+    "/data/cache",
+    datasets={"md.futures_daily": "md.team_futures"},
+    include_code=False,
+    dry_run=True,
+)
+print(paths)
+
+sync_local("/team/cache", "/data/cache", datasets=["ref.instrument_master"])
+```
+
+### ionbus-cache repair
+
+To rebuild a missing or damaged local `latest`, verify the newest snapshot
+first. If verification fails, investigate the missing or damaged files.
+
+```bash
+ionbus-cache repair /data/cache md.futures_daily --rebuild-latest --dry-run
+ionbus-cache repair /data/cache md.futures_daily --rebuild-latest
+```
+
+### ionbus-cache restore
+
+Trim excludes whole partitions ending before the cutoff. Rollback makes
+a retained snapshot’s contents current again. Each operation previews
+by default. Add `--apply` to publish a **new** snapshot.
+
+```bash
+ionbus-cache restore trim /data/cache md.futures_daily --before 2020-01-01
+ionbus-cache restore rollback /data/cache md.futures_daily 0T4DW00
+```
+
+To undo a trim, keep the pre-trim snapshot and use the exact trim ID while
+it is still current. See [trim, undo and rollback](docs/design/local_reference.md#trim-undo-and-rollback).
+
+### ionbus-cache rename
+
+Finish reads using the old path and coordinate writers for both names.
+Preview the move, then apply it.
+
+```bash
+ionbus-cache rename /data/cache md.futures_daily md.daily_prices
+ionbus-cache rename /data/cache md.futures_daily md.daily_prices --apply
+```
+
+The move preserves snapshot history. Open the new name in a fresh registry,
+update YAML references and republish any catalog listing the old name.
+
+### ionbus-cache publish and catalog
+
+Publish a [site catalog](docs/design/local_reference.md#publish-a-site-catalog)
+from trusted site and listing YAML. Readers can import the file and search
+it locally. See [Federated Catalogs](#federated-catalogs) for remote sites.
+
+```bash
+ionbus-cache publish site.yaml catalog.duckdb --dry-run
+ionbus-cache publish site.yaml catalog.duckdb
+ionbus-cache catalog --catalog /data/sites.duckdb refresh catalog.duckdb
+ionbus-cache catalog --catalog /data/sites.duckdb search futures
+```
+
+## Common Patterns
+
+### Detecting new data
+
+For long-running processes or notebooks, you may want to check if new snapshots are available and reload the data.
+
+#### Refreshing a single dataset
+
+Use `refresh()` to check for and load a newer snapshot. It returns `True` if a newer snapshot was found and loaded, `False` otherwise.
+
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+registry = CacheRegistry.instance(cache="/path/to/cache")
+dpd = registry.get_dataset("md.futures_daily")
+
+# Check if new data is available and refresh if so
+if dpd.refresh():
+    print("Dataset was refreshed with new data!")
+else:
+    print("Already on latest snapshot")
+```
+
+This works the same for non-dated datasets (NPDs):
+
+```python
+npd = registry.get_dataset("ref.instrument_master")
+
+if npd.refresh():
+    print("Reference data updated!")
+```
+
+#### Refreshing all datasets
+
+For long-running notebooks where you've accessed multiple datasets, use `refresh_all()` to refresh everything at once. It refreshes all DPDs and NPDs that have been accessed via the registry.
+
+```python
+# Refresh all cached datasets (useful in long-running notebooks)
+if registry.refresh_all():
+    print("Some datasets were refreshed!")
+else:
+    print("All datasets already current")
+```
+
+#### Polling for updates in a loop
+
+For continuous processes, combine `refresh()` with a polling loop:
+
+```python
+from ionbus_parquet_cache import CacheRegistry
+import time
+
+registry = CacheRegistry.instance(cache="/path/to/cache")
+dpd = registry.get_dataset("md.futures_daily")
+
+while True:
+    # Check for new snapshots periodically
+    if dpd.refresh():
+        print("New data available!")
+
+    # Use the data
+    df = dpd.read_data(start_date="2024-01-01")
+    process(df)
+
+    time.sleep(60)
+```
+
+### Setting up a daily update job
+
+Schedule one job per dataset or group of datasets. This script updates a
+dated dataset, pushes its current snapshot to a team directory and previews
+local cleanup. Schedule cleanup separately if readers need more time.
+
+```bash
+#!/bin/bash
+set -e
+CACHE_DIR="/data/cache"
+DATASET="md.futures_daily"
+
+ionbus-cache update "$CACHE_DIR" "$DATASET" --verbose
+ionbus-cache sync push "$CACHE_DIR" /team/cache --dataset "$DATASET"
+ionbus-cache cleanup "$CACHE_DIR" "$DATASET" --keep-last 5 --grace-seconds 3600
+```
+
+### Reading across multiple caches
+
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+# Register multiple caches in priority order
+registry = CacheRegistry.instance(
+    local="/fast/local/cache",
+    firm="/slow/firm/cache",
+)
+
+# CacheRegistry picks the FIRST cache containing the dataset (in registration order)
+# It does NOT merge data across caches by date coverage
+df = registry.read_data("md.futures_daily", start_date="2020-01-01")
+
+# If your local cache only has recent data and you need historical data from
+# the firm cache, you must explicitly specify the cache:
+df_historical = registry.read_data(
+    "md.futures_daily",
+    start_date="2020-01-01",
+    end_date="2022-12-31",
+    cache_name="firm",  # Explicitly read from firm cache
+)
+```
+
+### Discovering available datasets
+
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+registry = CacheRegistry.instance(cache="/path/to/cache")
+
+# List all DPDs across registered local caches
+dpds = registry.discover_all_dpds()
+for name, (cache_name, path) in dpds.items():
+    print(f"DPD: {name} (in {cache_name})")
+
+# List all NPDs across registered local caches
+npds = registry.discover_all_npds()
+for name, (cache_name, path) in npds.items():
+    print(f"NPD: {name} (in {cache_name})")
+
+# Get summary of all datasets
+summary_df = registry.data_summary()
+print(summary_df)
+```
+
+## Hosted Caches
+
+### Registering a hosted cache
+
+Register a hosted root just like a local directory. Registration makes no
+network requests. Use an explicit alias or `cache_name=` to read it.
+
+```python
+from ionbus_parquet_cache import CacheRegistry, DatasetType
+
+registry = CacheRegistry()
+registry.add_cache("web", "https://example.org/market")
+registry.add_cache("archive", "s3://example-bucket/market")
+prices = registry.read_data("web:Daily_prices", columns=["Date", "Close"])
+older = registry.read_data("archive:Daily_prices", snapshot="0T4DW00")
+calendar = registry.get_dataset("archive:calendar", dataset_type=DatasetType.NON_DATED)
+```
+
+Pass `get_client=` for HTTPS or `filesystem=` or `anonymous=True` for S3
+or GCS to `add_cache` using the same options as the readers below. A lookup tries
+the dated path first. If a missing object returns 403, specify the type
+as shown for `calendar` to avoid probing the dated path.
+
+Hosted datasets are read-only. Normal reads stay pinned until `refresh()`
+or `registry.refresh_all()`. An explicit snapshot bypasses `latest` and
+leaves the pin unchanged. Discovery and summary across caches remain local.
+
+### HTTP and HTTPS
+
+Install `fsspec` and `aiohttp` alongside the development package to use
+the low-level HTTP reader. It accepts a cache root URL, a dataset name
+and either `"dated"` or `"non-dated"`.
+
+```python
+from ionbus_parquet_cache.http_snapshots import HttpSnapshots
+
+prices = HttpSnapshots("https://example.org/market", "Daily_prices", "dated")
+selected = prices.open()
+frame = prices.read_data(selected, columns=["Date", "Close"])
+provenance = prices.read_provenance(selected)
+```
+
+The initial open fetches `latest` and the selected manifest. Reuse
+`selected` to keep reading the same snapshot. Call `open()` again to
+check for a newer one, or `open("0T4DW00")` to bypass the pointer.
+Directory listing and HEAD access are unnecessary. Serve immutable
+Parquet files with byte-range support and no content encoding. Use
+the final URL because the reader rejects redirects. Only HTTPS accepts
+a custom async `get_client` factory returning an aiohttp session.
+
+### S3
+
+Use a PyArrow build with S3 support. The reader uses the AWS SDK's
+credential discovery by default. Public buckets can use `anonymous=True`.
+For a custom endpoint such as Cloudflare R2, pass a configured
+`pyarrow.fs.S3FileSystem` as `filesystem=`. Keep credentials out of the URL.
+
+```python
+from ionbus_parquet_cache.s3_snapshots import S3Snapshots
+
+prices = S3Snapshots("s3://example-bucket/market", "Daily_prices", "dated")
+selected = prices.open()
+frame = prices.read_data(selected, columns=["Date", "Close"])
+calendar = S3Snapshots("s3://example-bucket/market", "calendar", "non-dated")
+table = calendar.dataset(calendar.open()).to_table()
+```
+
+Ordinary reads use object metadata and byte-range requests without
+listing the bucket. A 403 can mean either denied access or a missing
+object when listing is unavailable. Supply a known ID with
+`prices.open("0T4DW00")` to bypass `latest`. Only the explicit recovery
+scan `prices.open(ignore_latest=True)` needs permission to list the
+dataset's `_meta_data/` prefix. It leaves the pointer unchanged.
+
+### Google Cloud Storage
+
+Use a PyArrow build with `pyarrow.fs.GcsFileSystem`. The reader uses
+Google Application Default Credentials. Pass `anonymous=True` for a
+public bucket or `filesystem=` for a configured PyArrow filesystem.
+No separate `gcsfs` installation is needed for these reads or pulls.
+
+```python
+from ionbus_parquet_cache.gcs_snapshots import GCSSnapshots
+
+prices = GCSSnapshots("gs://example-bucket/market", "Daily_prices", "dated")
+frame = prices.read_data(prices.open())
+```
+
+Reading the current snapshot or a known ID requires only object access.
+Use `prices.open(ignore_latest=True)` to scan manifests with listing
+permission if the pointer is missing or damaged. This leaves the remote
+pointer unchanged. GCS has been tested against a simulated bucket only.
+
+### Pull hosted snapshots for offline use
+
+```bash
+ionbus-cache sync pull https://example.org/market /data/copy --dataset Daily_prices --dry-run
+ionbus-cache sync pull https://example.org/market /data/copy --dataset Daily_prices
+ionbus-cache sync pull gs://example-bucket/market /data/copy --dataset Daily_prices
+ionbus-cache sync pull s3://example-bucket/market /data/copy --dataset calendar --kind non-dated
+```
+
+Name the datasets with `--dataset` or a [sync YAML mapping](docs/design/local_reference.md).
+By default a hosted pull fetches only the latest manifest and any missing
+files it references. Use `--snapshot 0T4DW00` to select a specific ID.
+Neither requires listing. The pull checks matching IDs for conflicts
+within the selection and keeps older local snapshots. It skips unselected
+upstream manifests, so it cannot warn about local corrections in those
+snapshots. Keep independent edits in a separate dataset.
+
+S3 and GCS support `--all-snapshots` with listing permission and
+`--anonymous` for public buckets. For a custom endpoint, pass a configured
+`filesystem=` to `ionbus_parquet_cache.local_sync.sync_local` in Python.
+HTTPS accepts `get_client=` there too.
+
+A pull stages new files in the system temporary directory and checks their
+sizes and checksums before publishing the original manifest and updating
+`latest` locally. Allow temporary space for the new files across all selected
+datasets. Existing data and provenance with matching paths and sizes are
+reused. Use `--verify` to download and recheck them against the manifest.
+A dry run reads metadata and provenance and skips data downloads unless
+you request verification.
+
+Hosted pulls include the snapshot's embedded metadata and referenced
+files. Separate `yaml/` and `code/` directories, push and `--delete` remain
+local-only.
+
+## Federated Catalogs
+
+A site can publish one DuckDB catalog describing several independent
+caches. The catalog advertises datasets and expected update schedules.
+Each dataset publishes its own snapshots without rewriting the catalog.
+See [publish a site catalog](docs/design/local_reference.md#publish-a-site-catalog).
+
+### Search site catalogs offline
+
+Set `IBU_PARQUET_CATALOG` to the local DuckDB file that combines your
+sites. Keep `IBU_PARQUET_CACHE` for ordinary cache search paths. Import a
+trusted catalog by local path, HTTP(S) URL, S3 URI or GCS URI.
+
+```bash
+export IBU_PARQUET_CATALOG="$HOME/.ionbus/catalog.duckdb"
+ionbus-cache catalog refresh https://example.org/catalog.duckdb
+ionbus-cache catalog list
+ionbus-cache catalog search prices
+```
+
+Search matches names, descriptions and tags. Each result shows its
+alias, which defaults to `<site_id>_<cache_id>`. For a site called
+`example` with a cache called `market`, use the alias directly.
+
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+registry = CacheRegistry.instance()
+print(registry.search("prices"))
+prices = registry.read_data("example_market:Daily_prices")
+registry.pull("example_market:Daily_prices", "/data/copy")
+```
+
+Creating a registry and reading an ordinary local cache leave the catalog
+unopened. Searches and automatic alias lookups use read-only connections,
+so parallel workers can share a read-only catalog. Only an explicit
+`refresh` or `register` operation needs write access. Keep these operations
+in one process and outside long-running catalog queries. Connections retry
+briefly if another process holds a conflicting lock.
+
+Imported caches require an alias even when their files are local. If both dataset kinds
+have the same name, dated wins by default. Pass
+`dataset_type=DatasetType.NON_DATED` to select the other one after
+importing `DatasetType` from `ionbus_parquet_cache`.
+
+Use `ionbus-cache catalog refresh --all` to refresh all previously imported
+sites. A failed refresh preserves that site's previous listings. Snapshot
+updates use the dataset's own `latest`, so daily reads and pulls do not
+require a catalog refresh.
+
+If a trusted site moves, supply the new catalog address and the existing
+site ID. For example, to move the site named `example`, run
+
+```bash
+ionbus-cache catalog refresh https://new.example.org/catalog.duckdb --relocate example
+```
+
+In Python use `catalog.refresh(new_url, relocate="example")`. The site ID
+must match. A successful move preserves aliases and resolves unchanged
+relative cache paths under the new location. A failed move keeps the
+previous listings. Supply credentials separately for the new endpoint.
+
+`registry.pull("example_market:Daily_prices", "/data/copy")` also works
+when the catalog points to a local directory. Local pulls follow the
+usual local sync defaults, including cache-wide YAML and code. Pass
+`include_yaml=False, include_code=False` to omit those directories.
+The pull selects just the listed dataset kind and defaults to its latest
+snapshot.
+
+An explicit `CacheRegistry(catalog="my_sites.duckdb")` or
+`CacheRegistry.instance(catalog="my_sites.duckdb")` overrides the environment.
+The CLI equivalent is `ionbus-cache catalog --catalog my_sites.duckdb list`.
+Without either setting the registry operates without federation.
+
+### Optional aliases and authentication
+
+Use `registry.catalog.register(registry, "example", "market", alias="us")`
+to save a shorter alias or resolve a collision between generated aliases.
+Then use `us:Daily_prices`. Explicitly configured cache paths take precedence
+over automatic catalog aliases.
+
+Relative roots resolve under the catalog directory. For an address outside
+that directory or a changed cache address, explicitly approve a root.
+
+```python
+registry.catalog.register(registry, "example", "market", alias="us", root="/data/market")
+```
+
+The catalog remembers this choice across sessions while the site and its
+advertised cache address stay unchanged. Reapprove a custom root after
+relocation or a change to the listing.
+For hosted roots under the site directory, `registry.catalog.refresh(url, ...)`
+accepts `get_client=` for HTTPS and `filesystem=` or `anonymous=True` for S3 or GCS.
+These settings stay in memory. Pass them directly to `register` when
+reopening offline, using an explicit root, or accessing a private cache
+from a public listing. Repeat manual registration after a listing change.
