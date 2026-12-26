@@ -637,9 +637,10 @@ ID opens its manifest directly without consulting `latest`.
   `<name>_<ID>.parquet` filenames for that dataset. Exclude staging and
   trimmed files. Validate the selected manifest. Leave the ordinary
   registry entry and the pointer untouched.
-- The owner's proposed `repair-cache --rebuild-latest` operation uses the
+- The proposed `repair-cache --rebuild-latest` operation uses the
   same scan, verifies referenced files and atomically replaces the pointer.
-  Report missing dependencies before making changes.
+  Allow local pointer repair on a replica with a valid ownership record.
+  Keep the record intact. Report missing dependencies before making changes.
 - Scans require listing permission. If listing is unavailable, use a known
   ID or repair the pointer at the publisher. On S3 a 403 can mean denial or
   a missing object without list access. Report the ambiguity and do not scan.
@@ -732,8 +733,12 @@ the latest snapshot or any known retained ID.
 migration change because 1.x skipped both directories. Preserve
 destination-owned files under both directories during `--delete`. Track the
 source and last synced checksum for each file in a destination-local
-`_sync_sources.json`. Replace unmodified copies from the same source.
-Keep conflicting local files, warn and continue syncing datasets.
+`_sync_sources.json`. In replica-only caches replace unmodified copies
+from the same source. If any destination dataset is locally owned, preserve
+existing code and YAML across the cache and warn about upstream changes.
+Use `--update-code` after review to permit replacing unmodified tracked
+copies in both directories. Keep conflicting local files even with this
+flag and continue syncing datasets.
 Allow independent
 `--no-yaml` and `--no-code` options on sync, including push. Skipping a
 directory leaves existing destination files alone even with `--delete`.
@@ -760,11 +765,17 @@ HTTP(S) access and pulls require no web server write API.
    listing. For a full-history pull, list the retained manifests.
 3. Stage all referenced data files, provenance and artifacts locally.
    Include reused files regardless of filename suffix. Verify size and
-   checksum before publication. For identical manifests, check existence
-   and size of reused files by default. Use `--verify` for full checksums.
+   checksum for newly copied files before publication. Trust existing
+   immutable files with matching dataset-relative paths and sizes, even
+   when the incoming manifest is new. Use the local inventory for an
+   existing snapshot. Use `--verify` to recheck the selected manifests
+   and referenced files on both sides. Mutable YAML and code still need
+   content checks to detect edits.
 4. Publish the unchanged manifest and switch `latest` last.
    Keep the greatest eligible destination ID even when pulling older history.
-   A failed pull leaves the previous default readable. A downloaded cache
+   A failed pull leaves the previous default readable. A retry from the
+   recorded source may finish a missing or stale replica pointer with the
+   same or a newer snapshot, without fetching full history. A downloaded cache
    supports offline reads even if it lacks local update settings.
 
 ## Optional dependencies

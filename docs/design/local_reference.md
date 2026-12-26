@@ -122,8 +122,9 @@ data files are copied byte for byte.
 A manifest stays pinned to its ID. Call `open()` again to resolve the
 current pointer. An explicit ID bypasses the pointer. For recovery,
 `open(ignore_latest=True)` scans for the newest manifest without making
-changes. The separate writer operation `repair_latest()` verifies the
-selected files and provenance before replacing the pointer.
+changes. `LocalSnapshots.repair_latest()` verifies the newest manifest,
+its files and provenance before replacing the local pointer. It also
+works on replicas with valid ownership records and leaves them read-only.
 
 The [manifest](../../snapshot_manifest.py) stores the dataset schema as
 Arrow IPC and the inventory as Parquet. The local publisher expects
@@ -156,22 +157,40 @@ replica. A copy of a replica follows its immediate source. To retrieve
 a known snapshot use `--dataset Daily_prices --snapshot 1H4DW00`.
 The destination keeps its newest snapshot selected.
 
+If a pull stops after copying a manifest but before updating `latest`,
+retry the ordinary pull from the recorded source. This also works after
+the source publishes a newer snapshot. To recover offline, run
+`repair_latest()` on the local replica. Repair the pointer first if
+you only want to pull older history.
+
 A first pull with `--independent` creates a writable copy. A push also
 leaves a new destination independently writable. Neither operation can
 replace an existing replica's ownership. Both directions copy cache-wide
 `yaml/` and `code/` by default, including when selecting a single dataset.
 Use `--no-yaml` and `--no-code` to skip them. The destination keeps each
 file's source identity and last synchronized checksum in `_sync_sources.json`
-at the cache root. Sync replaces unmodified copies. It warns and keeps
-differing local edits or untracked files while continuing dataset transfers.
+at the cache root. In a replica-only cache, sync replaces unmodified
+copies. If any destination dataset is locally owned, including after
+takeover or an independent pull, sync warns and keeps existing code and
+YAML even when syncing a different dataset. New files still transfer.
+Review upstream changes before using `--update-code` on pull or push to
+allow replacement of unmodified copies in both directories. Local edits
+and differing untracked files remain protected with that flag. Use
+`--no-code` or `--no-yaml` to exclude a directory entirely.
 On older replicas, matching copies establish the initial checksum.
 Preview prints metadata and provenance, so review its output before sharing it.
 
-When both copies of a manifest match byte for byte, sync checks that its
-referenced files exist and have the expected sizes. Missing destination
-files are copied and verified. Use `--verify` on pull or push to checksum
-all selected files on both sides, including apparently unchanged files.
-This detects same-size corruption that the fast check can miss.
+Snapshot files are immutable. By default, pull and push trust a matching
+dataset-relative path and file size on both sides. Sync uses the local
+manifest for an existing snapshot and skips hashing reused data and
+provenance even when a new snapshot references them for the first time.
+It verifies new copies and stops on size mismatches. Mutable YAML and
+code files still use checksums to detect edits.
+
+Use `--verify` periodically or when you suspect corruption. It compares
+the selected manifests and checksums their referenced files on both
+sides. The default check can miss changed contents of the same size.
+Add `--all-snapshots` to verify the full retained source history.
 
 ### Follow a moved source
 

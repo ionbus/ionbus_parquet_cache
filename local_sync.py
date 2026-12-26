@@ -25,33 +25,33 @@ _SOURCE_FILES = "_sync_sources.json"
 logger = logging.getLogger(__name__)
 
 
-def _upstream(store: LocalSnapshots) -> dict | None:
-    path = store.root / _RECORD
-    if not os.path.lexists(path):
-        return None
-    if path.is_symlink() or not path.is_file():
-        raise SyncError(f"Invalid ownership record: {path}")
-    record = snapshot_json.loads(path.read_bytes())
-    if (
-        not isinstance(record, dict)
-        or set(record) != {"root", "name", "kind"}
-        or record["name"] != store.name
-        or record["kind"] != store.kind
-        or not isinstance(record["root"], str)
-        or not Path(record["root"]).is_absolute()
-    ):
-        raise SyncError(f"Invalid ownership record: {path}")
-    return record
-
-
 def take_ownership(cache: str | Path, name: str, kind: str = "dated") -> None:
     """Detach a validated replica. Only call after reviewing downloaded code."""
     store = _store(cache, name, kind)
-    if _upstream(store) is None:
+    if store.upstream() is None:
         raise SyncError(f"{name} is not a replica")
     store.check_layout()
     store.open()
     (store.root / _RECORD).unlink()
+
+
+def _check_file(path: Path, size: int, checksum: str | None = None) -> None:
+    if (
+        not path.is_file()
+        or path.stat().st_size != size
+        or (checksum is not None and get_file_hash(path) != checksum)
+    ):
+        raise SyncError(f"Size or checksum mismatch: {path}")
+
+
+def _exists(target: Path, size: int, checksum: str | None = None) -> bool:
+    """Immutable files keep the same dataset-relative path across snapshots."""
+    if not os.path.lexists(target):
+        return False
+    if target.is_symlink():
+        raise SyncError(f"Refusing to follow destination link: {target}")
+    _check_file(target, size, checksum)
+    return True
 
 
 @dataclass(frozen=True)
@@ -61,30 +61,21 @@ class _Copy:
     size: int
     checksum: str
 
-    def verify(self, path: Path, *, checksum: bool = True) -> None:
-        if (
-            not path.is_file()
-            or path.stat().st_size != self.size
-            or (checksum and get_file_hash(path) != self.checksum)
-        ):
-            raise SyncError(f"Size or checksum mismatch: {path}")
-
-    def needed(self, *, reuse: bool = False) -> bool:
-        exists = os.path.lexists(self.target)
-        self.verify(self.source, checksum=not (reuse and exists))
-        if not exists:
-            return True
-        if self.target.is_symlink():
-            raise SyncError(
-                f"Refusing to follow destination link: {self.target}"
-            )
-        self.verify(self.target, checksum=not reuse)
-        return False
+    def needed(self, *, verify: bool) -> bool:
+        exists = _exists(
+            self.target, self.size, self.checksum if verify else None
+        )
+        _check_file(
+            self.source,
+            self.size,
+            self.checksum if verify or not exists else None,
+        )
+        return not exists
 
     def copy(self) -> None:
         with staged_file(self.target) as staged:
             shutil.copyfile(self.source, staged)
-            self.verify(staged)
+            _check_file(staged, self.size, self.checksum)
 
 
 @dataclass
@@ -135,7 +126,7 @@ def _plan(
     verify: bool,
 ) -> _Transfer:
     dest.check_layout()
-    existing = _upstream(dest)
+    existing = dest.upstream()
     if existing is not None and owner != existing:
         raise SyncError(
             f"{dest.name} already follows another source or requires takeover"
@@ -148,28 +139,45 @@ def _plan(
     ):
         raise SyncError(f"Cannot claim locally owned dataset {dest.name}")
     current = max(dest._ids(), default=None)
+    previous = None
     pinned = None
     if os.path.lexists(dest.root / "latest"):
         previous = dest.open()
         pinned = previous.header["suffix"]
-        if pinned != current and current not in ids:
-            raise SyncError(f"Stale destination pointer for {dest.name}")
-    elif current and current not in ids:
-        raise SyncError(f"Missing destination pointer for {dest.name}")
+    # A matching replica may have committed its manifest just before
+    # interruption. A newer incoming snapshot supersedes that pointer.
+    if (
+        current is not None
+        and pinned != current
+        and current not in ids
+        and (existing is None or max(ids) < current)
+    ):
+        problem = "Missing" if pinned is None else "Stale"
+        raise SyncError(
+            f"{problem} destination pointer for {dest.name}. "
+            "Repair latest before syncing older history."
+        )
 
     files = {}
     manifests = []
-    reusable = set()
     for suffix in ids:
         path = source._manifest_path(suffix)
-        checksum = get_file_hash(path)
-        manifest = source.open(suffix)
-        item = _Copy(
-            path, dest._manifest_path(suffix), path.stat().st_size, checksum
-        )
-        identical = not item.needed()
-        if not identical:
-            manifests.append(item)
+        target = dest._manifest_path(suffix)
+        if not path.is_file():
+            raise SyncError(f"Missing source manifest: {path}")
+        size = path.stat().st_size
+        checksum = get_file_hash(path) if verify else None
+        if _exists(target, size, checksum):
+            # The local inventory is authoritative for an existing snapshot.
+            manifest = (
+                previous
+                if previous is not None and suffix == pinned
+                else dest.open(suffix)
+            )
+        else:
+            checksum = checksum or get_file_hash(path)
+            manifest = source.open(suffix)
+            manifests.append(_Copy(path, target, size, checksum))
         if preview:
             print(f"Snapshot {source.name} {suffix}")
             print(snapshot_json.dumps(manifest.header).decode())
@@ -194,23 +202,19 @@ def _plan(
                     f"Conflicting snapshot references to {relative}"
                 )
             files[relative] = item
-            if identical and not verify:
-                reusable.add(relative)
     latest = max(ids + ([current] if current else []))
     return _Transfer(
         dest,
         owner if existing is None else None,
-        [
-            item
-            for key, item in files.items()
-            if item.needed(reuse=key in reusable)
-        ],
+        [item for item in files.values() if item.needed(verify=verify)],
         manifests,
         latest if latest != pinned else None,
     )
 
 
-def _sources(root: Path, names: list[str] | None) -> list[LocalSnapshots]:
+def _sources(
+    root: Path, names: list[str] | None, *, allow_empty: bool = False
+) -> list[LocalSnapshots]:
     stores = []
     if names is None:
         names = [
@@ -238,7 +242,7 @@ def _sources(root: Path, names: list[str] | None) -> list[LocalSnapshots]:
                 found = True
         if not found:
             raise SyncError(f"Dataset not found: {name}")
-    if not stores:
+    if not stores and not allow_empty:
         raise SyncError("No datasets selected")
     return stores
 
@@ -275,11 +279,17 @@ def _origin(src: Path) -> str:
 
 
 def _plan_sources(
-    src: Path, dst: Path, include_yaml: bool, include_code: bool
+    src: Path,
+    dst: Path,
+    include_yaml: bool,
+    include_code: bool,
+    update_code: bool,
 ) -> tuple[list[_Copy], dict | None]:
     """Track the last synchronized version of each cache-wide source file."""
     if not (include_yaml or include_code):
         return [], None
+    # Inspect ownership only if an existing file would be replaced.
+    protected = False if update_code else None
     previous = _source_records(dst)
     origin = _origin(src)
     updated = previous.copy()
@@ -326,6 +336,19 @@ def _plan_sources(
                 }:
                     logger.warning(
                         "Sync conflict for %s. Keeping local file.",
+                        item.target,
+                    )
+                    continue
+                if protected is None:
+                    # These directories are shared across the whole cache.
+                    protected = any(
+                        store.upstream() is None
+                        for store in _sources(dst, None, allow_empty=True)
+                    )
+                if protected:
+                    logger.warning(
+                        "Keeping %s because this cache has locally owned "
+                        "datasets. Review upstream changes before using --update-code.",
                         item.target,
                     )
                     continue
@@ -376,13 +399,13 @@ def relocate_source(
 
     changes = {}
     for replica in _sources(dst, None):
-        record = _upstream(replica)
+        record = replica.upstream()
         if record is None or record["root"] != str(old):
             continue
         source = _store(src, replica.name, replica.kind)
         if not source.root.is_dir():
             raise SyncError(f"Missing relocated dataset: {source.root}")
-        upstream = _upstream(source)
+        upstream = source.upstream()
         if upstream and upstream["root"] == str(dst):
             raise SyncError(
                 f"Relocation would create a cycle for {replica.name}"
@@ -433,6 +456,7 @@ def sync_local(
     independent: bool = False,
     include_yaml: bool = True,
     include_code: bool = True,
+    update_code: bool = False,
     dry_run: bool = False,
     verify: bool = False,
 ) -> list[Path]:
@@ -464,7 +488,9 @@ def sync_local(
             ids = sorted(set(ids).union(store._ids()))
         transfers.append(_plan(store, target, owner, ids, dry_run, verify))
 
-    extras, changes = _plan_sources(src, dst, include_yaml, include_code)
+    extras, changes = _plan_sources(
+        src, dst, include_yaml, include_code, update_code
+    )
     selected = [item.target for item in extras]
     if changes is not None:
         selected.append(dst / _SOURCE_FILES)
@@ -505,13 +531,18 @@ def main() -> None:
         cmd.add_argument(
             "--verify",
             action="store_true",
-            help="Checksum even files covered by identical manifests",
+            help="Recheck all selected snapshot files on both sides",
         )
         cmd.add_argument(
             "--no-yaml", dest="include_yaml", action="store_false"
         )
         cmd.add_argument(
             "--no-code", dest="include_code", action="store_false"
+        )
+        cmd.add_argument(
+            "--update-code",
+            action="store_true",
+            help="Allow replacing unmodified code and YAML in a cache with locally owned datasets",
         )
         if mode == "pull":
             cmd.add_argument("--independent", action="store_true")

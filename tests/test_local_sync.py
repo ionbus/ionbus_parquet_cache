@@ -340,7 +340,9 @@ def test_relocation_only_changes_matching_replicas(source, tmp_path):
     )
     assert not (dest / "non-dated/calendar/_upstream.json").exists()
     (other / "code/source.py").write_text("from other")
-    sync_local(other, dest, datasets=["Quotes"], include_yaml=False)
+    sync_local(
+        other, dest, datasets=["Quotes"], include_yaml=False, update_code=True
+    )
     assert (dest / "code/source.py").read_text() == "from other"
     with pytest.raises(SyncError, match="No replicas"):
         local_sync.relocate_source(dest, source, moved)
@@ -378,3 +380,184 @@ def test_interrupted_relocation_resumes(source, tmp_path, monkeypatch):
         dest / "non-dated/calendar/_upstream.json"
     ]
     assert sync_local(moved, dest) == []
+
+
+@pytest.mark.parametrize("mode", ["pull", "push"])
+def test_daily_sync_only_hashes_new_files(tmp_path, monkeypatch, mode):
+    import datetime as dt
+
+    from ionbus_parquet_cache.tests.test_v2_datasets import Prices
+
+    class Daily(Prices):
+        def available_dates(self):
+            return dt.date(2024, 1, 1), dt.date(2024, 1, 21)
+
+    ids = iter([FIRST, LAST])
+    monkeypatch.setattr(
+        "ionbus_parquet_cache.dated_dataset.generate_snapshot_suffix",
+        lambda: next(ids),
+    )
+    src, dest = tmp_path / "source", tmp_path / "dest"
+    prices = v2.DatedParquetDataset(
+        cache_dir=src, name=NAME, date_partition="day"
+    )
+    prices.update(Daily(prices), end_date="2024-01-20")
+    sync_local(src, dest, mode=mode)
+    existing = {src / NAME / f.path for f in prices._metadata.files}
+    assert len(existing) == 20
+    prices.update(Daily(prices))
+    (new,) = {src / NAME / f.path for f in prices._metadata.files} - existing
+    hashed = []
+    original = local_sync.get_file_hash
+
+    def observe(path):
+        hashed.append(path)
+        return original(path)
+
+    monkeypatch.setattr(local_sync, "get_file_hash", observe)
+    sync_local(src, dest, mode=mode)
+    copies = {dest / path.relative_to(src) for path in existing}
+    assert not (existing | copies).intersection(hashed)
+    assert new in hashed
+    assert len(v2.DatedParquetDataset.open(dest, NAME).read_data()) == 21
+    hashed.clear()
+    assert sync_local(src, dest, mode=mode) == []
+    assert hashed == []
+    assert sync_local(src, dest, mode=mode, verify=True) == []
+    assert (existing | copies).issubset(hashed)
+
+
+def test_sync_trusts_matching_file_without_prior_manifest(source, tmp_path):
+    dest = tmp_path / "dest"
+    data = next((source / NAME).glob("Date=*/*.parquet"))
+    local = dest / data.relative_to(source)
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"x" * data.stat().st_size)
+    assert local not in sync_local(source, dest, mode="push", datasets=[NAME])
+    with pytest.raises(SyncError, match="checksum"):
+        sync_local(source, dest, mode="push", datasets=[NAME], verify=True)
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_protect_shared_source_files(
+    source, tmp_path, caplog, monkeypatch, independent
+):
+    dest = tmp_path / "replica"
+    if independent:
+        sync_local(source, dest, datasets=["calendar"], independent=True)
+    else:
+        sync_local(source, dest, datasets=["Quotes"])
+        take_ownership(dest, "Quotes")
+    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
+    shared = ["code/source.py", "yaml/source.yaml"]
+    old = {path: (dest / path).read_bytes() for path in shared}
+    for path in shared:
+        (source / path).write_text("upstream")
+    tracking = dest / "_sync_sources.json"
+    before = tracking.read_bytes()
+    sync_local(source, dest, datasets=[NAME])
+    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
+    assert tracking.read_bytes() == before
+    for path in shared:
+        assert (dest / path).read_bytes() == old[path]
+        assert path in caplog.text
+    assert "--update-code" in caplog.text
+    preview = sync_local(
+        source, dest, datasets=[NAME], update_code=True, dry_run=True
+    )
+    assert all(dest / path in preview for path in shared)
+    assert tracking.read_bytes() == before
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "local_sync",
+            "pull",
+            str(source),
+            str(dest),
+            "--dataset",
+            NAME,
+            "--update-code",
+        ],
+    )
+    local_sync.main()
+    for path in shared:
+        assert (dest / path).read_text() == "upstream"
+    (dest / shared[0]).write_text("local edit")
+    for path in shared:
+        (source / path).write_text("next upstream")
+    sync_local(
+        source, dest, datasets=[NAME], update_code=True, include_yaml=False
+    )
+    assert (dest / shared[0]).read_text() == "local edit"
+    assert (dest / shared[1]).read_text() == "upstream"
+
+
+@pytest.mark.parametrize("first_pull", [True, False])
+def test_retry_after_interrupted_pointer_and_new_snapshot(
+    tmp_path, monkeypatch, first_pull
+):
+    from ionbus_parquet_cache.tests.test_local_snapshots import daily
+
+    source = tmp_path / "source"
+    dest = tmp_path / "dest"
+    upstream = v2._store(source, NAME, "dated")
+    replica = v2._store(dest, NAME, "dated")
+    if not first_pull:
+        upstream.publish(daily(upstream, FIRST))
+        sync_local(source, dest)
+    upstream.publish(daily(upstream, LAST))
+
+    def interrupt(store, suffix):
+        raise OSError("interrupted before latest")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local_sync.LocalSnapshots, "_set_latest", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            sync_local(source, dest)
+    assert replica._manifest_path(LAST).exists()
+    pointer = replica.root / "latest"
+    if first_pull:
+        assert not pointer.exists()
+    else:
+        assert replica.latest() == FIRST
+    next_id = "1H4DW02"
+    upstream.publish(daily(upstream, next_id))
+    other = tmp_path / "other"
+    shutil.copytree(source, other)
+    before = _files(dest)
+    with pytest.raises(SyncError, match="another source"):
+        sync_local(other, dest)
+    assert pointer in sync_local(source, dest, dry_run=True)
+    assert _files(dest) == before
+    sync_local(source, dest)
+    assert replica.latest() == next_id
+    assert replica.upstream()["root"] == str(source.resolve())
+    assert sync_local(source, dest) == []
+
+
+def test_replica_repair_preserves_ownership_and_checks_integrity(
+    source, tmp_path
+):
+    dest = tmp_path / "replica"
+    sync_local(source, dest, datasets=[NAME], all_snapshots=True)
+    replica = v2._store(dest, NAME, "dated")
+    owner = replica.root / "_upstream.json"
+    original = owner.read_bytes()
+    pointer = replica.root / "latest"
+    pointer.unlink()
+    owner.write_text("{")
+    with pytest.raises(ValidationError):
+        replica.repair_latest()
+    assert not pointer.exists()
+    owner.write_bytes(original)
+    assert replica.repair_latest() == LAST
+    assert owner.read_bytes() == original
+    with pytest.raises(SnapshotPublishError, match="replica"):
+        replica.check_writer()
+    pointer.write_text(FIRST)
+    data = replica.root / replica.open(LAST).inventory["path"][0].as_py()
+    data.write_bytes(b"x" * data.stat().st_size)
+    with pytest.raises(ValidationError, match="checksum"):
+        replica.repair_latest()
+    assert replica.latest() == FIRST
+    assert owner.read_bytes() == original

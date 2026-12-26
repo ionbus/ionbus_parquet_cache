@@ -20,6 +20,7 @@ from ionbus_parquet_cache import snapshot_json
 from ionbus_parquet_cache.exceptions import (
     SnapshotNotFoundError,
     SnapshotPublishError,
+    SyncError,
     ValidationError,
 )
 from ionbus_parquet_cache.layout_guard import check_dataset
@@ -123,6 +124,25 @@ class LocalSnapshots:
             path, name=self.name, kind=self.kind, suffix=suffix
         )
 
+    def upstream(self) -> dict | None:
+        """Return the validated replica owner, or None for local ownership."""
+        path = self.root / "_upstream.json"
+        if not os.path.lexists(path):
+            return None
+        if path.is_symlink() or not path.is_file():
+            raise SyncError(f"Invalid ownership record: {path}")
+        record = snapshot_json.loads(path.read_bytes())
+        if (
+            not isinstance(record, dict)
+            or set(record) != {"root", "name", "kind"}
+            or record["name"] != self.name
+            or record["kind"] != self.kind
+            or not isinstance(record["root"], str)
+            or not Path(record["root"]).is_absolute()
+        ):
+            raise SyncError(f"Invalid ownership record: {path}")
+        return record
+
     def check_writer(self) -> None:
         if os.path.lexists(self.root / "_upstream.json"):
             raise SnapshotPublishError(f"{self.name} is an upstream replica")
@@ -144,7 +164,9 @@ class LocalSnapshots:
             staged.write_bytes(suffix.encode("ascii"))
 
     def repair_latest(self) -> str:
-        self.check_writer()
+        """Restore only the local pointer, preserving replica ownership."""
+        self.check_layout()
+        self.upstream()  # A damaged ownership record must still stop writes.
         manifest = self.open(ignore_latest=True)
         for row in manifest.inventory.to_pylist():
             self._verify(row)
