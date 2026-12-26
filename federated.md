@@ -2,8 +2,9 @@
 
 **Version 2 is a clean format break.** Each site publishes one DuckDB
 catalog. Each dataset has a mandatory `latest` file and one immutable
-Parquet manifest per snapshot. Version 2 includes direct remote reads
-and `sync-cache pull` over HTTP, HTTPS, S3 and GCS.
+Parquet manifest per snapshot. The first 2.0 prerelease targets local
+caches only. Subsequent builds add GCS, HTTP(S) and S3 access and pulls
+using the same on-disk formats.
 
 This document describes the 2.0 design. Command names and YAML options
 are proposed interfaces. See the [implementation plan](#implementation-plan).
@@ -33,6 +34,32 @@ cleanup, rename, trim, undo and pointer repair. Schedule these operations
 so they never overlap. The optional local update lock does not coordinate
 all these operations or protect remote destinations.
 
+### Ownership of pulled datasets
+
+The upstream writer publishes snapshots. A local replica follows that
+writer until the user explicitly takes ownership. A single cache can
+hold both replicas and locally maintained datasets.
+
+- By default, `sync-cache pull` creates a replica, including local pulls.
+  Use `--independent` on the first pull to create a writable copy instead.
+  Neither mode executes downloaded code during the transfer.
+- On the first replica pull from a site, record the upstream site ID, cache ID,
+  dataset kind and name in a local `_upstream.json` beside `latest` before
+  making the copy available. For a direct pull use the configured source
+  root instead of site and cache IDs. Keep credentials out of this file.
+  Never publish it, copy it from upstream or remove it through `--delete`.
+- Check ownership by destination path in the shared write code and before
+  loading source classes, cleaners or hooks. The registry alone cannot
+  protect a cache opened by path. Allow reads and repeat pulls from the
+  same source. Reject local updates, imports, trims, undo and renames.
+  A damaged ownership record must stop writes.
+- An explicit takeover stops following the source. Require review of
+  downloaded code before enabling local execution. A subsequent pull
+  must not silently claim an existing locally maintained dataset.
+- Open question for `sync-cache push`: should a new destination follow the
+  source by default? A push must never overwrite an existing ownership
+  record or silently convert a replica into an independent copy.
+
 ## Recognizing the dataset format
 
 Use version 2 by default. There is no cache-wide version file. A new cache
@@ -42,12 +69,18 @@ the dataset's Parquet manifest and then `latest`.
 - A snapshot metadata file named `_meta_data/<name>_<ID>.pkl.gz` identifies
   1.x. If encountered, direct the owner to the converter without opening
   the pickle. Do not mix formats within a dataset.
+- A 1.x non-dated dataset can lack pickle metadata. Before writing to
+  an existing non-dated directory, check for a file `<name>_<ID>.parquet`
+  or directory `<name>_<ID>/` directly under its root. Either indicates
+  a legacy snapshot. Stop and suggest conversion. If the writer cannot
+  verify an existing destination, do not assume it is new.
 - For a normal read, go straight to the dataset's `latest` and validate
   the referenced Parquet manifest, including its `format_version`. A known
   ID goes straight to its manifest. Neither path needs a directory listing
   or a separate request to check for pickles.
-- A missing pointer or manifest is a read error. An access denial does
-  not establish that a dataset is empty. Reads never create files.
+- For a selected dataset, a missing pointer or manifest is a read error.
+  If `latest` is missing, mention possible 1.x data and conversion even
+  when listing is unavailable. Reads never create files.
 
 ## Converting a trusted 1.x cache
 
@@ -67,7 +100,9 @@ convert-cache /data/cache-v1 /data/cache-v2 --all-snapshots
    partition values, sizes and checksums. Preview captured configuration and
    provenance before publishing. Report unsupported values by field.
 3. Generate manifests and `latest` in staging. Verify row counts, schemas,
-   partition values and sample reads against the source. Conversion preserves existing rows, including any duplicates
+   partition values and sample reads against the source. Allow only the
+   documented normalization of the designated date column when comparing
+   schemas. Conversion preserves existing rows, including any duplicates
    from older daily updates. Check affected datasets before migration.
 4. Make the destination available only after validation. Switch clients together and keep 1.x
    tools pointed exclusively at the old root.
@@ -283,6 +318,17 @@ A move outside approved roots needs explicit local approval.
   If both kinds have the same name, keep the dated-first default and support
   an explicit `dataset_type` on all reads. Never probe both remote paths.
 
+### When to continue searching
+
+For unqualified names, try the next cache only after confirming that the
+dataset is absent. An existing dataset with a missing or invalid `latest`,
+a broken manifest or denied access stops the lookup. Report the cache and
+path so the user can diagnose the error. On object storage a missing
+pointer alone cannot establish that the dataset prefix is absent. If a
+listing would be necessary but is unavailable, report the ambiguity and
+suggest selecting a cache explicitly with `alias:name`. Direct lookups
+never need listing access.
+
 For shared configurations, store the site ID, cache ID, kind and dataset name
 so the reference works even when users choose different local aliases.
 
@@ -305,7 +351,7 @@ the current suffix.
 | Local scan | Examine all relevant directory entries. Elapsed time depends on the filesystem and its caches. |
 | S3 scan | [ListObjectsV2](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html) returns at most 1,000 keys per page. Scanning 100,000 snapshot keys takes at least 100 requests. |
 | Plain HTTP(S) | A static server may offer no directory index. Readers need known object paths. |
-| Version 2 | Once the cache is open, one small GET for a known dataset, independent of snapshot count. |
+| Version 2 | One small GET of `latest` for a known dataset, independent of snapshot count. |
 
 These are request counts, not latency measurements. Fetching the selected
 snapshot manifest and reading Parquet data are separate costs. A manifest
@@ -364,8 +410,8 @@ non-dated/calendar/
 
 Treat `_meta_data/` as a reserved directory. A manifest must never enter a
 data scan, including recursive scans, subset creation and orphan detection.
-For new non-dated snapshots, use a reserved data subtree outside the legacy
-discovery pattern so an incomplete upload cannot look published.
+Store non-dated snapshot data under `_data/<ID>/`. The manifest identifies
+the complete set of published files.
 
 The [benchmark](docs/design/snapshot_benchmark.md) measured 10,000 file
 references at 824,208 bytes, 5.6 ms to write and 7.9 ms to read with Parquet.
@@ -396,6 +442,18 @@ Each dataset defines what its date means. For example, a trading date
 can differ from a settlement date. Use that calendar date directly for
 partitioning and filtering. Never infer a time zone or convert the date
 through midnight or UTC. Store event timestamps in separate columns.
+
+For day, week, month, quarter and year partitions, normalize the designated
+date column to Arrow `date32` before schema comparison and merging. Day
+partitions reconstruct it from the key. Other partitions store it in the
+data files. Accept timezone-free midnight timestamps from existing sources.
+Reject zoned timestamps and non-midnight times in this column with an
+error identifying the field. Apply the same rules during conversion.
+
+For pandas `read_data()`, use `date_as_object=False` for the designated
+date column only. Preserve `.dt` access and timestamp comparisons. Document
+the possible resolution change from `datetime64[s]` to `datetime64[ms]`
+in migration notes. Leave unrelated dates and timestamps unchanged.
 
 Each partition column has one type across the manifest. Require all declared
 keys on every partitioned row. A missing key is an error. Preserve explicit
@@ -478,6 +536,12 @@ passwords or signed URLs in a cache. Before publishing, review the exact
 output, including initialization arguments, local paths, provenance, YAML
 and code. Readers can inspect source code or a versioned link. Reading or
 pulling a snapshot never runs that code.
+
+Extend `sync-cache --dry-run` to show the selected snapshots, metadata,
+provenance and files that would be published or deleted. Flag likely local
+paths, including source and destination cache locations and subset specs.
+Use the same selection and exclusion options as a real sync. The preview
+must not write files, run hooks or import source code.
 
 ### JSON extensions
 
@@ -642,21 +706,22 @@ the dataset's `_meta_data/` directory. If listing is unavailable, report
 that a full-history pull cannot be completed. Users can still read or pull
 the latest snapshot or any known retained ID.
 
-**Include `yaml/` and `code/` by default when present.** Allow independent
+**Include `yaml/` and `code/` by default when present.** Document this
+migration change because 1.x skipped both directories. Preserve
+destination-owned files under both directories during `--delete`. Report
+conflicts before overwriting local code or configuration. Allow independent
 `--no-yaml` and `--no-code` options on sync, including push. Skipping a
 directory leaves existing destination files alone even with `--delete`.
 These options affect standalone files only. They do not rewrite snapshot
 metadata or remove files already hosted. Copying or browsing source files
 must never execute them. Review both directories before publishing.
 
-For hosts without listing, consider a cache-level inventory of relative
-YAML and code paths when those files change. A pull can use that inventory
-to copy them. If it cannot enumerate these files, report that limitation
-without blocking the dataset pull. Direct reads never need the inventory.
+If a pull cannot enumerate source files, report the limitation and
+continue the dataset pull. Direct reads never require these directories.
 
 ### Remote downloads in 2.0
 
-**Include `sync-cache pull` in the initial release.** Use the same site
+**Add remote pulls after the local prerelease.** Use the same site
 authentication, dataset identity and manifest reader as
 direct reads. Support local storage, GCS, HTTP(S) and S3 sources. Direct
 HTTP(S) access and pulls require no web server write API.
@@ -786,44 +851,57 @@ entries pointing elsewhere cannot receive the original endpoint's credentials.
 
 ## Implementation plan
 
-The 1.x fixes for shared files, GCS sync, temporary metadata discovery and
-day-partition replacement remain independent of the 2.0 work. The following
-phases describe planned work. Each phase includes a verification step.
+Release the 1.x data-loss fixes before converting production caches.
+Keep 1.x available for users who still depend on remote storage.
 
-1. **Freeze the format.** Verify the JSON encoding rules. Create
-   reference files for dated, bucketed and non-dated datasets. Test integer
-   keys, reserved keys, dates, unsupported types, missing partition keys
-   and unknown versions. Compare reads with the original rows.
-2. **Build the 2.0 core.** Centralize snapshot selection and publication.
-   Implement manifests, provenance,
-   mandatory `latest`, explicit recovery and repair for local files and GCS.
-   Interrupt publication at every step and verify recovery. Confirm that a
-   valid pointer never requires a listing.
-3. **Convert trusted caches.** Build the isolated 1.x converter. Test current
-   and full-history conversions on copies. Compare rows, schemas, IDs, typed
-   partitions and lineage. Update a converted daily dataset twice and check
-   values for duplicates. Reject legacy snapshot metadata outside the converter.
-4. **Update existing tools.** Move sync, cleanup, trim and undo, rename,
-   imports and local subsets to the new format. Test shared files, GCS
-   pointer replacement, filtered cleanup and `--delete`. Test sync defaults,
-   separate YAML and code opt-outs and a replica following trim and undo.
-   Confirm that only the converter loads pickles and that sync preserves
-   all snapshot metadata.
-5. **Add remote access and pulls.** Implement the shared storage interface,
-   optional clients and site authentication. Test HTTP(S) and S3 reads and
-   pulls with explicit roots first. Disable listing, simulate a failed copy,
-   verify checksums and reopen the result offline. Reject unknown schemes.
-6. **Build federation.** Publish DuckDB site catalogs, import them into
-   local DuckDB, and connect aliases and offline search to reads and pulls.
-   Test different client versions, empty caches, new optional tables,
-   interrupted refresh, alias conflicts and concurrent notebook access.
-   Verify an unqualified miss makes no requests to imported sites.
-7. **Verify and release 2.0.** Run the suite and hosted checks below. Test
-   base and all-inclusive PyPI and Conda installs in clean environments.
-   Publish migration instructions covering the final 1.x release, pinning,
-   rollback, reviewing metadata and validating converted snapshots.
+### RC1 — Local caches and new formats (`2.0.0.0rc1`)
+
+1. **Freeze the formats.** Create local reference files for dated, bucketed
+   and non-dated datasets, JSON extensions, provenance and the DuckDB
+   site catalog. Test the minimum and current DuckDB versions.
+2. **Build the local core.** Implement manifests, `latest`, recovery and
+   repair through a storage interface with a filesystem implementation.
+   Interrupt publication at each step. Verify that ordinary reads require
+   no listing. Reject remote URLs clearly in this build.
+3. **Convert trusted caches.** Test current and full-history conversions
+   on local copies. Compare rows, schemas, IDs, partitions and lineage.
+   Update a converted daily dataset twice and check for duplicates.
+4. **Update local tools.** Cover local sync and preview, cleanup, trim and
+   undo, rename, imports and subsets. Exercise replica protection, shared
+   files, filtered cleanup and `--delete`. Publish and read a local catalog.
+   Confirm that only the converter loads pickles.
+
+Publish RC1 for testing with copies of real local caches. Verify
+offline operation without cloud packages, migration instructions and
+rollback to untouched 1.x roots. Keep these formats unchanged when adding
+remote clients.
+
+### RC2 — Remote storage and federation (`2.0.0.0rc2`)
+
+5. **Implement remote backends.** Rebuild GCS support on the same storage
+   interface, including sync and pointer replacement. Use fixtures and
+   simulated failures while live GCS access is unavailable. Track live GCS
+   verification separately. Exercise HTTP(S) and S3 reads and pulls early
+   against ionbus.info and an S3-compatible test bucket. Test authentication,
+   denied listing, interrupted transfers, checksums and offline reopening.
+6. **Connect sites.** Import remote catalogs into local DuckDB, resolve
+   aliases and test offline search, direct reads and pulls. Check empty
+   caches, new optional tables, interrupted refresh, alias conflicts and
+   concurrent notebook access. Unqualified misses must avoid imported sites.
+
+### Production (`2.0.0.0`)
+
+7. **Verify and release 2.0.** Test base and complete PyPI and Conda installs
+   in clean environments. Publish the backend test matrix, identifying any
+   unverified live services. Include migration, pinning and rollback guidance.
 
 ## Acceptance tests
+
+Pull a replica and repeat the pull from the same source. Verify that an
+update by path stops before loading any source code. Test a damaged
+ownership record, a conflicting upstream and a pull after takeover.
+Verify an independent copy can be updated and that neither sync nor
+cleanup propagates or deletes a replica's local ownership record.
 
 Check missing and corrupt pointers on every backend. An ordinary open
 fails. A recovery scan works only with listing access and leaves the
@@ -838,6 +916,14 @@ Test first writes in an empty root and one containing only `yaml/` and
 `code/`. Verify that encountering 1.x metadata prompts conversion without
 loading a pickle. With listing disabled, verify a cold open fetches only
 `latest` and the selected manifest before reading data.
+
+Check an unqualified lookup across two caches. A missing dataset permits
+fallback. A broken dataset or denied access must stop the search. Test
+1.x non-dated files and directories without sidecars on reads and imports.
+Compare pandas date behavior before and after day and month conversion,
+including a later update from a timestamp source and unrelated date fields.
+Preview a subset and check that local paths are flagged. Confirm `--delete`
+preserves destination-owned source files.
 
 ### Hosted test environments
 
@@ -885,6 +971,11 @@ access. For example, `Daily_prices/history.json` could contain
 The publisher would refresh the index whenever snapshots are added or
 removed, including cleanup that leaves `latest` unchanged. Keep ordinary
 reads and pulls independent of the index.
+
+### Discovering YAML and code without listing
+
+Consider a cache-level inventory of relative YAML and code paths for
+hosts without directory listing. Update it only when these files change.
 
 ### Historical corrections
 
