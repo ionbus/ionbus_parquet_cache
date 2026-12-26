@@ -27,6 +27,7 @@ from ionbus_parquet_cache.exceptions import (
     ConfigurationError,
     DataSourceError,
 )
+from ionbus_parquet_cache.layout_guard import check_legacy_cache
 from ionbus_parquet_cache.snapshot import dpd_metadata_suffix
 
 
@@ -169,6 +170,7 @@ def _run_update(
         logger.error(f"Error: Cache directory not found: {cache_dir}")
         return 1
 
+    check_legacy_cache(cache_path)
     # Discover datasets from disk
     datasets = _discover_datasets_from_disk(cache_path)
     if not datasets:

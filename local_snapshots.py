@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 import pandas as pd
 import pyarrow as pa
@@ -22,6 +22,7 @@ from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
+from ionbus_parquet_cache.layout_guard import check_dataset
 from ionbus_parquet_cache.snapshot_manifest import (
     Manifest,
     file_reference,
@@ -34,10 +35,10 @@ from ionbus_parquet_cache.snapshot_manifest import (
 def staged_file(target: Path) -> Iterator[Path]:
     """Close the temporary file before replacement, including on Windows."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(
-        dir=target.parent, suffix=".tmp", delete=False
-    ) as file:
-        path = Path(file.name)
+    # Exclusive creation uses 0666 filtered by the process umask and the
+    # directory ACL. Never change the process-wide umask in a worker.
+    path = target.parent / f".{uuid4().hex}.tmp"
+    path.touch(mode=0o666, exist_ok=False)
     try:
         yield path
         os.replace(path, target)
@@ -110,21 +111,8 @@ class LocalSnapshots:
 
     def check_layout(self) -> None:
         """Reject legacy data before either publication or replica sync."""
-        name = re.escape(self.name)
-        old_metadata = re.compile(name + r"_[0-9A-Z]{7}(?:_trimmed)?\.pkl\.gz")
-        directory = local_path(self.root, "_meta_data")
-        legacy = directory.is_dir() and any(
-            old_metadata.fullmatch(p.name) for p in directory.iterdir()
-        )
-        if self.kind == "non-dated" and self.root.is_dir():
-            old_data = re.compile(name + r"_[0-9A-Z]{7}(?:\.parquet)?")
-            legacy |= any(
-                old_data.fullmatch(p.name) for p in self.root.iterdir()
-            )
-        if legacy:
-            raise SnapshotPublishError(
-                f"Convert 1.x dataset {self.name} first"
-            )
+        local_path(self.root, "_meta_data")
+        check_dataset(self.root, non_dated=self.kind == "non-dated", writer=2)
 
     def _verify(self, ref: dict) -> None:
         path = ref["path"]

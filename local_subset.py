@@ -42,6 +42,7 @@ from ionbus_parquet_cache.exceptions import (
     ValidationError,
 )
 from ionbus_parquet_cache.gcs_utils import is_gcs_path
+from ionbus_parquet_cache.layout_guard import check_dataset, check_legacy_cache
 from ionbus_parquet_cache.partition import (
     PartitionSpec,
     date_partition_column_name,
@@ -138,6 +139,9 @@ def local_subset(
     selected = select_datasets(datasets, dataset)
 
     dest_path = Path(dest_cache)
+    check_legacy_cache(dest_path)
+    if not is_gcs_path(str(source_cache)):
+        check_legacy_cache(Path(source_cache))
     results: list[LocalSubsetResult] = []
     for source_name, entry in selected.items():
         try:
@@ -392,6 +396,7 @@ def publish_subset_table(
     spec_file: Path,
 ) -> str:
     """Write filtered rows and publish a destination snapshot."""
+    check_dataset(Path(dest.dataset_dir))
     if table.num_rows == 0:
         raise ValidationError(
             f"Local subset for '{work.source_dataset}' produced no rows"

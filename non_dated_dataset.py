@@ -22,6 +22,7 @@ from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
+from ionbus_parquet_cache.layout_guard import check_dataset
 from ionbus_parquet_cache.parquet_dataset_base import (
     SNAPSHOT_INFO_PICKLE_PROTOCOL,
     ParquetDataset,
@@ -469,6 +470,7 @@ class NonDatedParquetDataset(ParquetDataset):
                 "Import locally and sync to GCS."
             )
 
+        check_dataset(Path(self.npd_dir), non_dated=True)
         source = Path(source_path)
         if not source.exists():
             raise FileNotFoundError(f"Source path does not exist: {source}")

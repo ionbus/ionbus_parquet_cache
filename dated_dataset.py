@@ -38,6 +38,7 @@ from ionbus_parquet_cache.exceptions import (
     UpdateLockedError,
     ValidationError,
 )
+from ionbus_parquet_cache.layout_guard import check_dataset
 from ionbus_parquet_cache.parquet_dataset_base import ParquetDataset
 from ionbus_parquet_cache.partition import (
     DATE_PARTITION_GRANULARITIES,
@@ -888,8 +889,13 @@ class DatedParquetDataset(ParquetDataset):
 
         return history
 
+    def _check_write_layout(self) -> None:
+        if not self.is_gcs:
+            check_dataset(Path(self.dataset_dir))
+
     def _validate_update_plan(self, plan: UpdatePlan) -> None:
-        """Allow storage backends to check destinations before writing."""
+        """Check destinations before writing even for direct pipeline callers."""
+        self._check_write_layout()
 
     def _prepare_update_table(
         self, table: pa.Table, spec: PartitionSpec
@@ -948,6 +954,7 @@ class DatedParquetDataset(ParquetDataset):
         Raises:
             SnapshotPublishError: If publishing fails.
         """
+        self._check_write_layout()
         if suffix is not None:
             if not is_valid_suffix(suffix):
                 raise ValueError(
@@ -1255,6 +1262,7 @@ class DatedParquetDataset(ParquetDataset):
         """
         import json
 
+        self._check_write_layout()
         lock_path = self._lock_path
         if not lock_path.exists():
             raise FileNotFoundError(
@@ -1347,6 +1355,7 @@ class DatedParquetDataset(ParquetDataset):
             SnapshotPublishError: If publishing fails.
             ValidationError: If configuration is invalid.
         """
+        self._check_write_layout()
         # Bucketed datasets do not yet support partial-instrument updates.
         # Writing a subset of instruments to an existing bucket file would
         # overwrite all other instruments in that bucket. Until the read-merge

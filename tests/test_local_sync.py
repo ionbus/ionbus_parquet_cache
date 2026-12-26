@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from ionbus_parquet_cache import v2
+from ionbus_parquet_cache import local_sync, v2
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     build_reference_cache,
 )
@@ -103,7 +103,7 @@ def test_independent_and_opt_out(source, tmp_path):
         sync_local(source, dest, independent=True)
 
 
-def test_dry_run_and_conflict(source, tmp_path, capsys):
+def test_dry_run_and_conflict(source, tmp_path, capsys, caplog):
     dest = tmp_path / "dest"
     sync_local(source, dest, dry_run=True)
     assert not dest.exists()
@@ -116,10 +116,10 @@ def test_dry_run_and_conflict(source, tmp_path, capsys):
     (dest / "code").mkdir(parents=True)
     local = dest / "code/source.py"
     local.write_text("local")
-    with pytest.raises(SyncError):
-        sync_local(source, dest)
+    sync_local(source, dest)
     assert local.read_text() == "local"
-    assert not (dest / NAME).exists()
+    assert "source.py" in caplog.text
+    assert (dest / NAME / "latest").exists()
 
 
 def test_bad_owner_fails_closed(source, tmp_path):
@@ -163,3 +163,77 @@ def test_corrupt_data_and_overlapping_roots(source, tmp_path):
     with pytest.raises(SyncError, match="checksum"):
         sync_local(source, dest)
     assert not dest.exists()
+
+
+@pytest.mark.parametrize("relative", ["yaml/source.yaml", "code/source.py"])
+@pytest.mark.parametrize("edited", [True, False])
+def test_sync_source_changes(source, tmp_path, caplog, relative, edited):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
+    local = dest / relative
+    if edited:
+        local.write_text("mine")
+    original = local.read_bytes()
+    (source / relative).write_text("upstream")
+    record = dest / "_sync_sources.json"
+    before = record.read_bytes()
+    preview = sync_local(source, dest, datasets=[NAME], dry_run=True)
+    assert (local in preview) == (not edited)
+    assert local.read_bytes() == original
+    assert record.read_bytes() == before
+    caplog.clear()
+    assert sync_local(source, dest, datasets=[NAME]) == preview
+    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
+    assert (relative in caplog.text) == edited
+    assert local.read_text() == ("mine" if edited else "upstream")
+    assert sync_local(source, dest, datasets=[NAME]) == []
+
+
+def test_source_opt_out_preserves_tracking(source, tmp_path):
+    dest = tmp_path / "dest"
+    sync_local(source, dest)
+    (source / "yaml/source.yaml").write_text("changed")
+    assert sync_local(source, dest, include_yaml=False) == []
+    sync_local(source, dest)
+    assert (dest / "yaml/source.yaml").read_text() == "changed"
+
+
+@pytest.mark.parametrize("corrupt_source", [True, False])
+def test_identical_manifest_skips_data_hashes(
+    source, tmp_path, monkeypatch, corrupt_source
+):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, all_snapshots=True)
+    hashed = []
+    original = local_sync.get_file_hash
+
+    def observe(path):
+        if path.suffix == ".parquet" and path.parent.name != "_meta_data":
+            hashed.append(path)
+        return original(path)
+
+    monkeypatch.setattr(local_sync, "get_file_hash", observe)
+    assert sync_local(source, dest, all_snapshots=True) == []
+    assert hashed == []
+    assert sync_local(source, dest, all_snapshots=True, verify=True) == []
+    data = next((source / NAME).glob("Date=*/*.parquet"))
+    copy = dest / data.relative_to(source)
+    assert data in hashed and copy in hashed
+    bad = data if corrupt_source else copy
+    bad.write_bytes(b"x" * bad.stat().st_size)
+    assert sync_local(source, dest, all_snapshots=True) == []
+    with pytest.raises(SyncError, match="checksum"):
+        sync_local(source, dest, all_snapshots=True, verify=True)
+    bad.write_bytes(b"short")
+    with pytest.raises(SyncError, match="Size"):
+        sync_local(source, dest, all_snapshots=True)
+
+
+def test_missing_data_with_identical_manifest(source, tmp_path):
+    dest = tmp_path / "dest"
+    sync_local(source, dest)
+    missing = next((dest / NAME).glob("Date=*/*.parquet"))
+    expected = missing.read_bytes()
+    missing.unlink()
+    assert sync_local(source, dest) == [missing]
+    assert missing.read_bytes() == expected

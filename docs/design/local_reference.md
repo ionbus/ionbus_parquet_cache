@@ -2,7 +2,16 @@
 
 Use `ionbus_parquet_cache.v2` for local RC1 datasets. The existing package
 root imports and maintenance tools still use the 1.x layout. Keep the two
-cache roots separate. The [generator](build_reference_cache.py) creates a
+cache roots separate. The 1.x writers and maintenance tools in this tree
+stop when they see v2 markers. Older installations may still classify
+live v2 files as orphans. If a dataset contains both layouts, stop writers,
+back it up and review both histories before restoring a known-good copy
+in a separate root.
+
+Staged files use normal file permissions subject to the process umask and
+directory ACLs. For example, a umask of `022` normally produces `0644` files.
+
+The [generator](build_reference_cache.py) creates a
 small example using the new storage modules.
 
 From the repository root, in a development environment with the package
@@ -133,9 +142,18 @@ A first pull with `--independent` creates a writable copy. A push also
 leaves a new destination independently writable. Neither operation can
 replace an existing replica's ownership. Both directions copy cache-wide
 `yaml/` and `code/` by default, including when selecting a single dataset.
-Use `--no-yaml` and `--no-code` to skip them. A differing destination file
-stops the transfer. Preview prints metadata and provenance, so review its
-output before sharing it.
+Use `--no-yaml` and `--no-code` to skip them. The destination keeps each
+file's source identity and last synchronized checksum in `_sync_sources.json`
+at the cache root. Sync replaces unmodified copies. It warns and keeps
+differing local edits or untracked files while continuing dataset transfers.
+On older replicas, matching copies establish the initial checksum.
+Preview prints metadata and provenance, so review its output before sharing it.
+
+When both copies of a manifest match byte for byte, sync checks that its
+referenced files exist and have the expected sizes. Missing destination
+files are copied and verified. Use `--verify` on pull or push to checksum
+all selected files on both sides, including apparently unchanged files.
+This detects same-size corruption that the fast check can miss.
 
 To stop following a source, first review the downloaded configuration and
 code. Local updates can execute that code after takeover. The following

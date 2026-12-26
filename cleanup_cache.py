@@ -22,6 +22,7 @@ from ionbus_parquet_cache.dated_dataset import (
     SnapshotMetadata,
     dpd_from_metadata_config,
 )
+from ionbus_parquet_cache.layout_guard import check_legacy_cache
 from ionbus_parquet_cache.snapshot import (
     dpd_metadata_suffix,
     extract_suffix_from_filename,
@@ -171,6 +172,8 @@ def _run_cleanup(
             before_date=before_date,
             verbose=verbose,
         )
+
+    check_legacy_cache(cache_path)
 
     # Discover datasets
     dpd_snapshots: dict[str, list[dict[str, Any]]] = {}
@@ -339,6 +342,7 @@ def _run_trim(
     Trims data older than the specified threshold and generates
     delete/undo scripts.
     """
+    check_legacy_cache(cache_path)
     logger.error(
         "WARNING: Trim operations immediately modify data.\n"
         "Ensure all readers are stopped before proceeding."

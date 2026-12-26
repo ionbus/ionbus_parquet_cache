@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import logging
 import os
 import shutil
 from dataclasses import dataclass
@@ -18,6 +21,8 @@ from ionbus_parquet_cache.snapshot_manifest import local_path
 from ionbus_parquet_cache.v2 import _local_root, _store
 
 _RECORD = "_upstream.json"
+_SOURCE_FILES = "_sync_sources.json"
+logger = logging.getLogger(__name__)
 
 
 def _upstream(store: LocalSnapshots) -> dict | None:
@@ -56,23 +61,24 @@ class _Copy:
     size: int
     checksum: str
 
-    def verify(self, path: Path) -> None:
+    def verify(self, path: Path, *, checksum: bool = True) -> None:
         if (
             not path.is_file()
             or path.stat().st_size != self.size
-            or get_file_hash(path) != self.checksum
+            or (checksum and get_file_hash(path) != self.checksum)
         ):
             raise SyncError(f"Size or checksum mismatch: {path}")
 
-    def needed(self) -> bool:
-        self.verify(self.source)
-        if not os.path.lexists(self.target):
+    def needed(self, *, reuse: bool = False) -> bool:
+        exists = os.path.lexists(self.target)
+        self.verify(self.source, checksum=not (reuse and exists))
+        if not exists:
             return True
         if self.target.is_symlink():
             raise SyncError(
                 f"Refusing to follow destination link: {self.target}"
             )
-        self.verify(self.target)
+        self.verify(self.target, checksum=not reuse)
         return False
 
     def copy(self) -> None:
@@ -126,6 +132,7 @@ def _plan(
     owner: dict | None,
     ids: list[str],
     preview: bool,
+    verify: bool,
 ) -> _Transfer:
     dest.check_layout()
     existing = _upstream(dest)
@@ -152,6 +159,7 @@ def _plan(
 
     files = {}
     manifests = []
+    reusable = set()
     for suffix in ids:
         path = source._manifest_path(suffix)
         checksum = get_file_hash(path)
@@ -159,7 +167,8 @@ def _plan(
         item = _Copy(
             path, dest._manifest_path(suffix), path.stat().st_size, checksum
         )
-        if item.needed():
+        identical = not item.needed()
+        if not identical:
             manifests.append(item)
         if preview:
             print(f"Snapshot {source.name} {suffix}")
@@ -185,11 +194,17 @@ def _plan(
                     f"Conflicting snapshot references to {relative}"
                 )
             files[relative] = item
+            if identical and not verify:
+                reusable.add(relative)
     latest = max(ids + ([current] if current else []))
     return _Transfer(
         dest,
         owner if existing is None else None,
-        [item for item in files.values() if item.needed()],
+        [
+            item
+            for key, item in files.items()
+            if item.needed(reuse=key in reusable)
+        ],
         manifests,
         latest if latest != pinned else None,
     )
@@ -224,6 +239,80 @@ def _sources(root: Path, names: list[str] | None) -> list[LocalSnapshots]:
     return stores
 
 
+def _plan_sources(
+    src: Path, dst: Path, include_yaml: bool, include_code: bool
+) -> tuple[list[_Copy], dict | None]:
+    """Track the last synchronized version of each cache-wide source file."""
+    if not (include_yaml or include_code):
+        return [], None
+    record = dst / _SOURCE_FILES
+    previous = {}
+    if os.path.lexists(record):
+        if record.is_symlink() or not record.is_file():
+            raise SyncError(f"Invalid source file record: {record}")
+        try:
+            previous = json.loads(record.read_bytes())
+        except ValueError as error:
+            raise SyncError(f"Invalid source file record: {record}") from error
+        if not isinstance(previous, dict) or not all(
+            isinstance(v, dict) for v in previous.values()
+        ):
+            raise SyncError(f"Invalid source file record: {record}")
+    # Push destinations may be public. Keep local source paths out of this record.
+    origin = hashlib.sha256(os.fsencode(src)).hexdigest()
+    updated = previous.copy()
+    extras = []
+    for folder, enabled in (("yaml", include_yaml), ("code", include_code)):
+        if not enabled:
+            continue
+        for path in sorted(local_path(src, folder).rglob("*")):
+            if path.is_symlink():
+                raise SyncError(f"Refusing to copy link: {path}")
+            if (
+                not path.is_file()
+                or "__pycache__" in path.parts
+                or path.name == _RECORD
+            ):
+                continue
+            relative = path.relative_to(src).as_posix()
+            item = _Copy(
+                path,
+                local_path(dst, relative),
+                path.stat().st_size,
+                get_file_hash(path),
+            )
+            if os.path.lexists(item.target):
+                if item.target.is_symlink() or not item.target.is_file():
+                    raise SyncError(
+                        f"Invalid source file destination: {item.target}"
+                    )
+                local = get_file_hash(item.target)
+                if local == item.checksum:
+                    # Bootstrap replicas created before tracking was introduced.
+                    if (
+                        relative not in previous
+                        or previous[relative].get("origin") == origin
+                    ):
+                        updated[relative] = {
+                            "origin": origin,
+                            "checksum": local,
+                        }
+                    continue
+                if previous.get(relative) != {
+                    "origin": origin,
+                    "checksum": local,
+                }:
+                    logger.warning(
+                        "Sync conflict for %s. Keeping local file.",
+                        item.target,
+                    )
+                    continue
+            extras.append(item)
+            updated[relative] = {"origin": origin, "checksum": item.checksum}
+
+    return extras, updated if updated != previous else None
+
+
 def sync_local(
     source: str | Path,
     destination: str | Path,
@@ -236,6 +325,7 @@ def sync_local(
     include_yaml: bool = True,
     include_code: bool = True,
     dry_run: bool = False,
+    verify: bool = False,
 ) -> list[Path]:
     """Return the paths selected for transfer. A dry run creates no files."""
     src = _local_root(source).resolve(strict=True)
@@ -259,32 +349,12 @@ def sync_local(
         ids = sorted(set(snapshots)) if snapshots else [store.latest()]
         if all_snapshots:
             ids = sorted(set(ids).union(store._ids()))
-        transfers.append(_plan(store, target, owner, ids, dry_run))
+        transfers.append(_plan(store, target, owner, ids, dry_run, verify))
 
-    extras = []
-    for folder, enabled in (("yaml", include_yaml), ("code", include_code)):
-        if not enabled:
-            continue
-        for path in sorted(local_path(src, folder).rglob("*")):
-            if path.is_symlink():
-                raise SyncError(f"Refusing to copy link: {path}")
-            if (
-                not path.is_file()
-                or "__pycache__" in path.parts
-                or path.name == _RECORD
-            ):
-                continue
-            relative = path.relative_to(src).as_posix()
-            item = _Copy(
-                path,
-                local_path(dst, relative),
-                path.stat().st_size,
-                get_file_hash(path),
-            )
-            if item.needed():
-                extras.append(item)
-
+    extras, changes = _plan_sources(src, dst, include_yaml, include_code)
     selected = [item.target for item in extras]
+    if changes is not None:
+        selected.append(dst / _SOURCE_FILES)
     for transfer in transfers:
         root = transfer.destination.root
         if transfer.record:
@@ -300,6 +370,11 @@ def sync_local(
     else:
         for item in extras:
             item.copy()
+        if changes is not None:
+            with staged_file(dst / _SOURCE_FILES) as staged:
+                staged.write_text(
+                    json.dumps(changes, sort_keys=True), encoding="utf-8"
+                )
         for transfer in transfers:
             transfer.apply()
     return selected
@@ -317,6 +392,11 @@ def main() -> None:
         group.add_argument("--snapshot", dest="snapshots", nargs="+")
         group.add_argument("--all-snapshots", action="store_true")
         cmd.add_argument("--dry-run", action="store_true")
+        cmd.add_argument(
+            "--verify",
+            action="store_true",
+            help="Checksum even files covered by identical manifests",
+        )
         cmd.add_argument(
             "--no-yaml", dest="include_yaml", action="store_false"
         )

@@ -20,6 +20,7 @@ from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
+from ionbus_parquet_cache.layout_guard import check_legacy_cache
 from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
 from ionbus_parquet_cache.snapshot import generate_snapshot_suffix
 
@@ -125,6 +126,7 @@ def _run_import_npd(
         logger.error(f"Error: Cache directory not found: {cache_path}")
         return 1
 
+    check_legacy_cache(cache_path)
     if _dpd_exists(cache_path, name):
         logger.error(
             f"Error: DPD '{name}' already exists in this cache. "

@@ -23,6 +23,8 @@ from pathlib import Path
 
 from ionbus_utils.logging_utils import logger
 
+from ionbus_parquet_cache.exceptions import SnapshotPublishError
+from ionbus_parquet_cache.layout_guard import check_legacy_cache
 from ionbus_parquet_cache.snapshot import dpd_metadata_suffix
 
 
@@ -51,6 +53,7 @@ def rename_cache(
     if old_name == new_name:
         raise ValueError("old_name and new_name are the same")
 
+    check_legacy_cache(cache_dir)
     old_dir = cache_dir / old_name
     new_dir = cache_dir / new_name
     meta_dir = old_dir / "_meta_data"
@@ -163,7 +166,7 @@ def main() -> None:
             new_name=args.new_name,
             dry_run=args.dry_run,
         )
-    except (FileNotFoundError, FileExistsError, ValueError) as e:
+    except (FileNotFoundError, FileExistsError, ValueError, SnapshotPublishError) as e:
         logger.error(f"Error: {e}")
         sys.exit(1)
 

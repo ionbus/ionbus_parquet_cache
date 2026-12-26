@@ -274,6 +274,9 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
             return dict(self._metadata.yaml_config)
         return super()._default_yaml_config()
 
+    def _check_write_layout(self) -> None:
+        self._store.check_writer()
+
     def create_source_from_metadata(self):
         self._store.check_writer()
         return super().create_source_from_metadata()

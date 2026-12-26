@@ -708,8 +708,11 @@ the latest snapshot or any known retained ID.
 
 **Include `yaml/` and `code/` by default when present.** Document this
 migration change because 1.x skipped both directories. Preserve
-destination-owned files under both directories during `--delete`. Report
-conflicts before overwriting local code or configuration. Allow independent
+destination-owned files under both directories during `--delete`. Track the
+source and last synced checksum for each file in a destination-local
+`_sync_sources.json`. Replace unmodified copies from the same source.
+Keep conflicting local files, warn and continue syncing datasets.
+Allow independent
 `--no-yaml` and `--no-code` options on sync, including push. Skipping a
 directory leaves existing destination files alone even with `--delete`.
 These options affect standalone files only. They do not rewrite snapshot
@@ -735,7 +738,8 @@ HTTP(S) access and pulls require no web server write API.
    listing. For a full-history pull, list the retained manifests.
 3. Stage all referenced data files, provenance and artifacts locally.
    Include reused files regardless of filename suffix. Verify size and
-   checksum before reusing or publishing a file.
+   checksum before publication. For identical manifests, check existence
+   and size of reused files by default. Use `--verify` for full checksums.
 4. Publish the unchanged manifest and switch `latest` last.
    Keep the greatest eligible destination ID even when pulling older history.
    A failed pull leaves the previous default readable. A downloaded cache
@@ -852,6 +856,9 @@ entries pointing elsewhere cannot receive the original endpoint's credentials.
 ## Implementation plan
 
 Release the 1.x data-loss fixes before converting production caches.
+Include `layout_guard.py` and its 1.x writer and maintenance checks in
+the final 1.x release. Verify that cleanup refuses a v2 cache before
+generating a deletion script, even when a manifest lacks a `latest` file.
 Keep 1.x available for users who still depend on remote storage.
 
 ### RC1 — Local caches and new formats (`2.0.0.0rc1`)
