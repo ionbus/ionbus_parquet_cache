@@ -157,6 +157,12 @@ replica. A copy of a replica follows its immediate source. To retrieve
 a known snapshot use `--dataset Daily_prices --snapshot 1H4DW00`.
 The destination keeps its newest snapshot selected.
 
+An ordinary whole-cache pull warns and skips datasets owned locally at
+the destination. It also skips upstream replicas whose first pull has
+yet to publish `latest`. Other datasets continue to sync. Explicitly
+requesting either with `--dataset` reports an error. If the pull skips
+every dataset, it leaves the shared YAML and code directories alone.
+
 If a pull stops after copying a manifest but before updating `latest`,
 retry the ordinary pull from the recorded source. This also works after
 the source publishes a newer snapshot. To recover offline, run
@@ -205,13 +211,17 @@ python -m ionbus_parquet_cache.local_sync relocate-source /tmp/ionbus-copy /tmp/
 python -m ionbus_parquet_cache.local_sync pull /mnt/market /tmp/ionbus-copy
 ```
 
-Choose a trusted replacement source. For each replica following the old
-root, the command requires at least one shared snapshot ID and compares
-the manifests for every shared ID. Missing datasets, disjoint histories
-or differing manifests stop the move before any records change.
+Choose a trusted replacement source. By default the command checks every
+replica following the old root. If the source retired some datasets, add
+`--dataset Daily_prices Quotes` to both relocation commands to move only
+those named replicas. Unselected replicas keep their recorded source.
+Each selected replica needs at least one shared snapshot ID and matching
+manifests for every shared ID. The command reports blocking datasets
+together before changing any records.
 
 Relocation updates the matching ownership records and the source identity
-for tracked YAML and code files. It leaves local edits, snapshots,
+for tracked YAML and code files. This tracking is cache-wide even with
+`--dataset`. Relocation leaves local edits, snapshots,
 `latest` and other sources alone. Each record is replaced atomically.
 If interrupted, rerun the same command to finish the remaining records
 before pulling. The subsequent pull fetches any newer data.

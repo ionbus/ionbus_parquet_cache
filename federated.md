@@ -49,7 +49,9 @@ hold both replicas and locally maintained datasets.
   root instead of site and cache IDs. Keep credentials out of this file.
   Never publish it, copy it from upstream or remove it through `--delete`.
 - For a moved local cache, use `relocate-source CACHE OLD_SOURCE NEW_SOURCE`.
-  Validate all replicas following the old root before changing any record.
+  Optionally select replica names with `--dataset`. Validate all selected
+  replicas following the old root and report blockers together before
+  changing any record. Source file tracking remains cache-wide.
   Require a shared snapshot for each dataset and identical manifests for
   every common ID. Update matching YAML and code tracking while retaining
   the last synchronized checksums. The old root can be offline.
@@ -717,6 +719,11 @@ keeps the current copy. Immutable manifests and data files can use long
 cache lifetimes within the site's access policy.
 
 ### Listing access and sync options
+
+An ordinary whole-cache pull warns and skips locally owned destination
+datasets and incomplete source replicas missing `latest`. Continue with
+the other datasets. When explicitly named, report these cases as errors.
+If every dataset is skipped, leave shared YAML and code unchanged.
 
 **Recommend listing access where practical. It is optional for readers.**
 Test sites with directory indexes disabled and S3 identities without list

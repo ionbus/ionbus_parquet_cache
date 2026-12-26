@@ -15,7 +15,7 @@ from typing import Any
 from ionbus_utils.file_utils import get_file_hash
 
 from ionbus_parquet_cache import snapshot_json
-from ionbus_parquet_cache.exceptions import SyncError
+from ionbus_parquet_cache.exceptions import ParquetCacheError, SyncError
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots, staged_file
 from ionbus_parquet_cache.snapshot_manifest import local_path
 from ionbus_parquet_cache.v2 import _local_root, _store
@@ -117,6 +117,10 @@ def _preview(value: Any, key: str = "metadata") -> None:
         print(f"Review local path in {key}: {value}")
 
 
+def _nonempty(store: LocalSnapshots) -> bool:
+    return store.root.exists() and any(store.root.iterdir())
+
+
 def _plan(
     source: LocalSnapshots,
     dest: LocalSnapshots,
@@ -131,12 +135,7 @@ def _plan(
         raise SyncError(
             f"{dest.name} already follows another source or requires takeover"
         )
-    if (
-        existing is None
-        and owner is not None
-        and dest.root.exists()
-        and any(dest.root.iterdir())
-    ):
+    if existing is None and owner is not None and _nonempty(dest):
         raise SyncError(f"Cannot claim locally owned dataset {dest.name}")
     current = max(dest._ids(), default=None)
     previous = None
@@ -386,6 +385,7 @@ def relocate_source(
     old_source: str | Path,
     new_source: str | Path,
     *,
+    datasets: list[str] | None = None,
     dry_run: bool = False,
 ) -> list[Path]:
     """Rebind replicas from a moved root without transferring data or taking ownership."""
@@ -398,24 +398,42 @@ def relocate_source(
         raise SyncError("Source and destination must be separate cache roots")
 
     changes = {}
-    for replica in _sources(dst, None):
-        record = replica.upstream()
-        if record is None or record["root"] != str(old):
+    problems = []
+    selected = None if datasets is None else set(datasets)
+    unmatched = set(datasets or [])
+    for replica in _sources(dst, None, allow_empty=True):
+        if selected is not None and replica.name not in selected:
             continue
-        source = _store(src, replica.name, replica.kind)
-        if not source.root.is_dir():
-            raise SyncError(f"Missing relocated dataset: {source.root}")
-        upstream = source.upstream()
-        if upstream and upstream["root"] == str(dst):
-            raise SyncError(
-                f"Relocation would create a cycle for {replica.name}"
-            )
-        shared = _check_history(replica, source)
+        label = f"{replica.kind} {replica.name}"
+        try:
+            record = replica.upstream()
+            if record is None:
+                continue
+            if record["root"] == str(src):
+                # A previous run may already have moved this record.
+                unmatched.discard(replica.name)
+                continue
+            if record["root"] != str(old):
+                continue
+            unmatched.discard(replica.name)
+            source = _store(src, replica.name, replica.kind)
+            if not source.root.is_dir():
+                raise SyncError(f"Missing relocated dataset: {source.root}")
+            upstream = source.upstream()
+            if upstream and upstream["root"] == str(dst):
+                raise SyncError("Relocation would create a cycle")
+            shared = _check_history(replica, source)
+        except (ParquetCacheError, OSError, ValueError) as exc:
+            unmatched.discard(replica.name)
+            problems.append(f"{label}: {exc}")
+            continue
         changes[replica.root / _RECORD] = dict(record, root=str(src))
         if dry_run:
-            print(
-                f"{replica.kind} {replica.name} (shared {shared}): {old} -> {src}"
-            )
+            print(f"{label} (shared {shared}): {old} -> {src}")
+    for name in sorted(unmatched):
+        problems.append(f"{name}: no replica follows {old}")
+    if problems:
+        raise SyncError("Cannot relocate source:\n" + "\n".join(problems))
     if not changes:
         raise SyncError(f"No replicas follow {old}")
 
@@ -473,21 +491,40 @@ def sync_local(
     for store in _sources(src, datasets):
         target = _store(dst, store.name, store.kind)
         if (
-            independent
-            and target.root.exists()
-            and any(target.root.iterdir())
+            not snapshots
+            and not os.path.lexists(store.root / "latest")
+            and store.upstream() is not None
         ):
+            message = f"Incomplete pull for {store.kind} {store.name}: missing latest"
+            if datasets is not None or mode != "pull":
+                raise SyncError(message)
+            logger.warning("Skipping %s", message)
+            continue
+        if independent and _nonempty(target):
             raise SyncError(
                 "Independent pulls require a new destination dataset"
             )
         owner = None
         if mode == "pull" and not independent:
+            if (
+                datasets is None
+                and not os.path.lexists(target.root / _RECORD)
+                and _nonempty(target)
+            ):
+                logger.warning(
+                    "Skipping locally owned %s dataset %s",
+                    store.kind,
+                    store.name,
+                )
+                continue
             owner = {"root": str(src), "kind": store.kind, "name": store.name}
         ids = sorted(set(snapshots)) if snapshots else [store.latest()]
         if all_snapshots:
             ids = sorted(set(ids).union(store._ids()))
         transfers.append(_plan(store, target, owner, ids, dry_run, verify))
 
+    if not transfers:
+        return []
     extras, changes = _plan_sources(
         src, dst, include_yaml, include_code, update_code
     )
@@ -553,6 +590,7 @@ def main() -> None:
     move.add_argument("cache")
     move.add_argument("old_source")
     move.add_argument("new_source")
+    move.add_argument("--datasets", "--dataset", nargs="+", action="extend")
     move.add_argument("--dry-run", action="store_true")
     detach = commands.add_parser(
         "take-ownership",
@@ -568,7 +606,11 @@ def main() -> None:
         take_ownership(args.cache, args.name, args.kind)
     elif args.mode == "relocate-source":
         relocate_source(
-            args.cache, args.old_source, args.new_source, dry_run=args.dry_run
+            args.cache,
+            args.old_source,
+            args.new_source,
+            datasets=args.datasets,
+            dry_run=args.dry_run,
         )
     else:
         sync_local(**vars(args))

@@ -64,7 +64,7 @@ def test_pull_and_takeover(source, tmp_path):
     take_ownership(dest, NAME)
     assert not (dest / NAME / "_upstream.json").exists()
     with pytest.raises(SyncError, match="locally owned"):
-        sync_local(source, dest)
+        sync_local(source, dest, datasets=[NAME])
     assert (dest / "Quotes/_upstream.json").exists()
 
 
@@ -561,3 +561,105 @@ def test_replica_repair_preserves_ownership_and_checks_integrity(
         replica.repair_latest()
     assert replica.latest() == FIRST
     assert owner.read_bytes() == original
+
+
+def test_whole_pull_skips_owned_datasets(source, tmp_path, caplog):
+    dest = tmp_path / "replica"
+    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
+    sync_local(source, dest, datasets=["calendar", "Quotes"])
+    take_ownership(dest, "calendar", "non-dated")
+    take_ownership(dest, "Quotes")
+    before = _files(dest)
+    preview = sync_local(source, dest, dry_run=True)
+    assert _files(dest) == before
+    assert "locally owned" in caplog.text
+    assert "calendar" in caplog.text and "Quotes" in caplog.text
+    assert sync_local(source, dest) == preview
+    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
+    after = _files(dest)
+    assert {p: data for p, data in after.items() if p.parts[0] != NAME} == {
+        p: data for p, data in before.items() if p.parts[0] != NAME
+    }
+    with pytest.raises(SyncError, match="locally owned"):
+        sync_local(source, dest, datasets=["calendar"])
+    take_ownership(dest, NAME)
+    (source / "code/new.py").write_text("new")
+    assert sync_local(source, dest) == []
+    assert not (dest / "code/new.py").exists()
+
+
+@pytest.mark.parametrize(
+    "name,kind", [(NAME, "dated"), ("calendar", "non-dated")]
+)
+def test_downstream_skips_incomplete_pull(
+    source, tmp_path, caplog, name, kind
+):
+    middle = tmp_path / "middle"
+    dest = tmp_path / "dest"
+    sync_local(source, middle, datasets=["Quotes"])
+    store = v2._store(middle, name, kind)
+    store.root.mkdir(parents=True)
+    (store.root / "_upstream.json").write_bytes(
+        local_sync.snapshot_json.dumps(
+            {"root": str(source.resolve()), "name": name, "kind": kind}
+        )
+    )
+    sync_local(middle, dest)
+    assert "incomplete pull" in caplog.text.lower()
+    assert name in caplog.text
+    assert not v2._store(dest, name, kind).root.exists()
+    assert v2.DatedParquetDataset.open(dest, "Quotes").current_suffix == FIRST
+    before = _files(dest)
+    with pytest.raises(SyncError, match=f"Incomplete pull.*{name}"):
+        sync_local(middle, dest, datasets=[name])
+    assert _files(dest) == before
+    sync_local(source, middle, datasets=[name])
+    sync_local(middle, dest)
+    assert v2._store(dest, name, kind).latest() == store.latest()
+
+
+def test_selective_relocation_reports_all_blockers(
+    source, tmp_path, monkeypatch
+):
+    dest = tmp_path / "replica"
+    sync_local(source, dest)
+    moved = source.rename(tmp_path / "moved")
+    (moved / "non-dated/calendar").rename(tmp_path / "retired")
+    (moved / "Quotes/latest").write_text("invalid")
+    before = _files(dest)
+    with pytest.raises(SyncError) as caught:
+        local_sync.relocate_source(dest, source, moved)
+    assert "calendar" in str(caught.value) and "Quotes" in str(caught.value)
+    assert before == _files(dest)
+    with pytest.raises(SyncError, match="typo"):
+        local_sync.relocate_source(
+            dest, source, moved, datasets=[NAME, "typo"]
+        )
+    assert before == _files(dest)
+    paths = local_sync.relocate_source(
+        dest, source, moved, datasets=[NAME], dry_run=True
+    )
+    assert before == _files(dest)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "local_sync",
+            "relocate-source",
+            str(dest),
+            str(source),
+            str(moved),
+            "--dataset",
+            NAME,
+        ],
+    )
+    local_sync.main()
+    after = _files(dest)
+    assert {dest / p for p in before if before[p] != after[p]} == set(paths)
+    assert v2._store(dest, NAME, "dated").upstream()["root"] == str(
+        moved.resolve()
+    )
+    for name, kind in [("calendar", "non-dated"), ("Quotes", "dated")]:
+        assert v2._store(dest, name, kind).upstream()["root"] == str(
+            source.resolve()
+        )
+    assert sync_local(moved, dest, datasets=[NAME]) == []
