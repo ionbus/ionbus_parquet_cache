@@ -117,9 +117,7 @@ def rollback():
 
 
 if sys.argv[2] == "convert":
-    sys.argv = ["convert-cache", *sys.argv[3:]]
-    runpy.run_module(
-        "ionbus_parquet_cache.convert_cache", run_name="__main__"
-    )
+    sys.argv = ["ionbus-cache", "convert", *sys.argv[3:]]
+    runpy.run_module("ionbus_parquet_cache", run_name="__main__")
 else:
     {"create": create, "verify": verify, "rollback": rollback}[sys.argv[2]]()

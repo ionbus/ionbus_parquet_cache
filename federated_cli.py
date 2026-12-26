@@ -11,8 +11,10 @@ from ionbus_parquet_cache.exceptions import ParquetCacheError
 from ionbus_parquet_cache.federated_catalog import FederatedCatalog
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="ionbus-cache catalog", description=__doc__
+    )
     parser.add_argument(
         "--catalog", help="Local file overriding IBU_PARQUET_CATALOG"
     )
@@ -38,7 +40,7 @@ def main():
     )
     search.add_argument("text")
     commands.add_parser("list", help="List imported caches and aliases")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.command == "refresh" and args.all and args.relocate is not None:
         parser.error("--relocate requires one new catalog address")
     errors = (ParquetCacheError, OSError, ValueError, duckdb.Error)

@@ -1,7 +1,7 @@
 """
 Command-line tool for creating and configuring DatedParquetDatasets from YAML.
 
-Entry point: yaml-create-datasets
+Entry point: ionbus-cache create
 
 Use this to:
 - Create new datasets from YAML configuration
@@ -97,7 +97,7 @@ def create_cache_main(
     dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
 ) -> int:
     """
-    Main entry point for yaml-create-datasets command.
+    Main entry point for ionbus-cache create command.
 
     Creates or updates DatedParquetDatasets using a YAML configuration file.
 
@@ -106,7 +106,7 @@ def create_cache_main(
     """
     parser = argparse.ArgumentParser(
         epilog="Run only with trusted configuration and source code. Dry runs also load configured code.",
-        prog="yaml-create-datasets",
+        prog="ionbus-cache create",
         description="Create or update datasets from YAML configuration.",
     )
     parser.add_argument(
@@ -401,7 +401,7 @@ def _run_create_from_yaml(
 
 
 def main() -> None:
-    """Entry point for yaml-create-datasets command."""
+    """Entry point for ionbus-cache create command."""
     sys.exit(create_cache_main())
 
 

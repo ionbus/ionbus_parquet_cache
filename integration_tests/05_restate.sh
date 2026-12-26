@@ -59,7 +59,7 @@ datasets:
       path: "../../../parquet_test_data/fake_bars/daily"
 EOF
 
-$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache.yaml_create_datasets \
+$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache create \
     --yaml "$SCRIPT_DIR/configs/equity_daily_restate.yaml" \
     --restate
 

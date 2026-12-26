@@ -162,8 +162,10 @@ def cleanup(
     return plan
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="ionbus-cache cleanup", description=__doc__
+    )
     parser.add_argument("cache")
     parser.add_argument("dataset")
     parser.add_argument("--non-dated", action="store_true")
@@ -174,7 +176,7 @@ def main() -> None:
     parser.add_argument(
         "--apply", action="store_true", help="Delete the listed files"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     kind = "non-dated" if args.non_dated else "dated"
     try:
         store = _store(args.cache, args.dataset, kind)

@@ -642,8 +642,10 @@ def load_sync_config(path: Path) -> dict:
     return options
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="ionbus-cache sync", description=__doc__
+    )
     commands = parser.add_subparsers(dest="mode", required=True)
     for mode in ("pull", "push"):
         cmd = commands.add_parser(mode)
@@ -696,7 +698,7 @@ def main() -> None:
             action="store_true",
             help="Accept source code and YAML changes and safe file repairs. Never replace conflicting manifests.",
         )
-    args = vars(parser.parse_args())
+    args = vars(parser.parse_args(argv))
     config = args.pop("config")
     if config is not None:
         if any(

@@ -5,11 +5,12 @@ import sys
 import pyarrow as pa
 import pytest
 
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
-from ionbus_parquet_cache.local_rename import main, rename_dataset
+from ionbus_parquet_cache.local_rename import rename_dataset
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots
 from ionbus_parquet_cache.tests.test_local_snapshots import (
     FIRST,
@@ -34,7 +35,7 @@ def test_preview_and_apply(store, monkeypatch, capsys):
         for p in root.rglob("*")
         if p.is_file()
     }
-    args = ["rename-cache", str(root.parent), store.name, "new"]
+    args = ["ionbus-cache", "rename", str(root.parent), store.name, "new"]
     monkeypatch.setattr(sys, "argv", args)
     main()
     assert "Would rename" in capsys.readouterr().out

@@ -10,6 +10,7 @@ import pytest
 
 import ionbus_parquet_cache as ipc
 from ionbus_parquet_cache import local_restore
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     _save,
     build_reference_cache,
@@ -191,6 +192,7 @@ def test_preview_cli(prices, monkeypatch, capsys):
         sys,
         "argv",
         [
+            "ionbus-cache",
             "restore",
             "trim",
             str(prices.root.parent),
@@ -199,7 +201,7 @@ def test_preview_cli(prices, monkeypatch, capsys):
             CUTOFF.isoformat(),
         ],
     )
-    local_restore.main()
+    main()
     assert "Would publish" in capsys.readouterr().out
     assert files(prices.root) == before
 
@@ -214,13 +216,20 @@ def test_reference_restore_commands_with_real_clock(
 
     def run(action, *args):
         previous = store.latest()
-        argv = ["restore-cache", action, str(root), store.name, *args]
+        argv = [
+            "ionbus-cache",
+            "restore",
+            action,
+            str(root),
+            store.name,
+            *args,
+        ]
         monkeypatch.setattr(sys, "argv", argv)
-        local_restore.main()
+        main()
         assert "Would publish" in capsys.readouterr().out
         assert store.latest() == previous
         argv.append("--apply")
-        local_restore.main()
+        main()
         assert "Published" in capsys.readouterr().out
         assert store.latest() > previous
         return sorted(store.read_data(store.open()).Close.tolist())

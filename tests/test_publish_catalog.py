@@ -5,12 +5,13 @@ import sys
 
 import pytest
 
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.exceptions import (
     SnapshotNotFoundError,
     ValidationError,
 )
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots
-from ionbus_parquet_cache.publish_catalog import main, publish_from_yaml
+from ionbus_parquet_cache.publish_catalog import publish_from_yaml
 from ionbus_parquet_cache.site_catalog import read_catalog
 from ionbus_parquet_cache.tests.test_local_snapshots import (
     FIRST,
@@ -69,7 +70,7 @@ caches:
 def test_multi_cache_cli_and_preview(site, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path.parent)
     output = tmp_path / "export/catalog.duckdb"
-    args = ["publish-catalog", str(site), str(output)]
+    args = ["ionbus-cache", "publish", str(site), str(output)]
     monkeypatch.setattr(sys, "argv", args + ["--dry-run"])
     main()
     assert not output.parent.exists()

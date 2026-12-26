@@ -43,7 +43,7 @@ pinned = DatedParquetDataset.open("/data/market", "Daily_prices", snapshot=snaps
   `cache_history()` for snapshot lineage.
 - A normal open reads `latest` and the corresponding manifest. To inspect
   a broken pointer, pass a known `snapshot=` or use `ignore_latest=True`
-  for a read-only scan. Preview `repair-cache ROOT NAME --rebuild-latest
+  for a read-only scan. Preview `ionbus-cache repair ROOT NAME --rebuild-latest
   --dry-run` before changing the pointer.
 
 ## Publish and maintain
@@ -55,15 +55,15 @@ snapshots, so allow enough grace before retiring history.
 | Operation | API or command |
 |---|---|
 | Create a dated dataset | Construct `DatedParquetDataset(cache_dir=root, name=name)` and call `update(source)` |
-| Update an existing dataset | Use `DatedParquetDataset.open(root, name)` or `update-cache ROOT NAME` |
-| Apply trusted YAML settings | `yaml-create-datasets FILE NAME` |
-| Import a complete reference table | `NonDatedParquetDataset.import_snapshot(path)` on an instance or `import-npd ROOT NAME PATH` |
-| Create a dated subset | `from ionbus_parquet_cache import local_subset` then `local_subset(spec_path)`, or `subset-cache FILE` |
-| Copy selected snapshots | `sync-cache pull SOURCE DEST --dataset NAME --dry-run` |
-| Retire history | `cleanup-cache ROOT NAME --keep-last 5 --grace-seconds 3600` |
-| Publish a trim, undo or rollback | `restore-cache` |
-| Rename a dataset | `rename-cache ROOT OLD NEW` |
-| Advertise selected datasets | `publish-catalog SITE_YAML OUTPUT` |
+| Update an existing dataset | Use `DatedParquetDataset.open(root, name)` or `ionbus-cache update ROOT NAME` |
+| Apply trusted YAML settings | `ionbus-cache create FILE NAME` |
+| Import a complete reference table | `NonDatedParquetDataset.import_snapshot(path)` on an instance or `ionbus-cache import ROOT NAME PATH` |
+| Create a dated subset | `from ionbus_parquet_cache import local_subset` then `local_subset(spec_path)`, or `ionbus-cache subset FILE` |
+| Copy selected snapshots | `ionbus-cache sync pull SOURCE DEST --dataset NAME --dry-run` |
+| Retire history | `ionbus-cache cleanup ROOT NAME --keep-last 5 --grace-seconds 3600` |
+| Publish a trim, undo or rollback | `ionbus-cache restore` |
+| Rename a dataset | `ionbus-cache rename ROOT OLD NEW` |
+| Advertise selected datasets | `ionbus-cache publish SITE_YAML OUTPUT` |
 
 Cleanup, restore and rename preview by default and require `--apply` to
 write. Sync uses source first for both directions. It copies YAML and code

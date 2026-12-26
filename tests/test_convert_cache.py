@@ -8,6 +8,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import ionbus_parquet_cache as ipc
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.convert_cache import convert_trusted_cache
 from ionbus_parquet_cache.dated_dataset import (
     _LegacyDatedParquetDataset as DatedParquetDataset,
@@ -251,7 +252,14 @@ def test_preflight_collects_all_errors_before_copy(tmp_path, monkeypatch):
     assert not new.exists()
     monkeypatch.setattr(
         "sys.argv",
-        ["convert-cache", str(old), str(new), "--dataset", "a_good"],
+        [
+            "ionbus-cache",
+            "convert",
+            str(old),
+            str(new),
+            "--dataset",
+            "a_good",
+        ],
     )
-    convert_cache.main()
+    main()
     assert [p.name for p in new.iterdir()] == ["a_good"]

@@ -42,8 +42,10 @@ def rename_dataset(
     return target
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="ionbus-cache rename", description=__doc__
+    )
     parser.add_argument("cache")
     parser.add_argument("old_name")
     parser.add_argument("new_name")
@@ -51,7 +53,7 @@ def main() -> None:
     parser.add_argument(
         "--apply", action="store_true", help="Move the dataset directory"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         target = rename_dataset(
             args.cache,

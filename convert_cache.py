@@ -392,8 +392,10 @@ def convert_trusted_cache(
         return count
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="ionbus-cache convert", description=__doc__
+    )
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--all-snapshots", action="store_true")
@@ -410,7 +412,7 @@ def main() -> None:
         action="store_true",
         help="Validate a temporary copy and preview metadata without publishing",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     count = convert_trusted_cache(
         args.source,
         args.destination,

@@ -29,6 +29,9 @@ can stay as they are.
 
 ## Preview and convert
 
+The commands below use the unified CLI introduced after RC1. If you
+installed RC1, follow the [RC1 upgrade guide](https://github.com/ionbus/ionbus_parquet_cache/blob/2.0.0.0rc1/UPGRADING.md).
+
 **Only use a trusted source.** The converter is the only version 2 tool
 that reads 1.x pickles. Both preview and conversion can execute Python
 code when loading metadata, non-dated info or provenance. Keep these
@@ -39,8 +42,8 @@ outside the source. The converter includes existing `yaml/` and `code/`
 directories. Review their contents before sharing.
 
 ```bash
-convert-cache /data/cache-v1 /data/cache-v2 --dry-run
-convert-cache /data/cache-v1 /data/cache-v2
+ionbus-cache convert /data/cache-v1 /data/cache-v2 --dry-run
+ionbus-cache convert /data/cache-v1 /data/cache-v2
 ```
 
 By default only the newest snapshot of each dataset is converted. Add
@@ -52,8 +55,8 @@ result on a copy before switching applications.
 For a subset with retained history, choose a separate output directory.
 
 ```bash
-convert-cache /data/cache-v1 /data/prices-v2 --dataset Daily_prices Quotes --all-snapshots --dry-run
-convert-cache /data/cache-v1 /data/prices-v2 --dataset Daily_prices Quotes --all-snapshots
+ionbus-cache convert /data/cache-v1 /data/prices-v2 --dataset Daily_prices Quotes --all-snapshots --dry-run
+ionbus-cache convert /data/cache-v1 /data/prices-v2 --dataset Daily_prices Quotes --all-snapshots
 ```
 
 Use `--dataset` with one or more exact names to limit conversion. A name

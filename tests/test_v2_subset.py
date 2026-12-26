@@ -8,12 +8,12 @@ import pyarrow as pa
 import pytest
 
 import ionbus_parquet_cache as ipc
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     build_reference_cache,
 )
 from ionbus_parquet_cache.exceptions import ValidationError
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots, _store
-from ionbus_parquet_cache.local_subset import local_subset_main
 from ionbus_parquet_cache.local_sync import sync_local
 
 FIRST = "0T4DW00"
@@ -155,9 +155,11 @@ def test_cli_date_filter(spec, monkeypatch):
         )
     )
     monkeypatch.setattr(
-        sys, "argv", ["subset-cache", str(spec), "--dataset", "Daily_prices"]
+        sys,
+        "argv",
+        ["ionbus-cache", "subset", str(spec), "--dataset", "Daily_prices"],
     )
-    assert local_subset_main() == 0
+    assert main() == 0
     prices = ipc.DatedParquetDataset.open(spec.parent / "local", "ES")
     assert prices.read_data().Close.tolist() == [101]
 

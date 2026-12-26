@@ -9,11 +9,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
-from ionbus_parquet_cache.local_cleanup import cleanup, main, plan_retention
+from ionbus_parquet_cache.local_cleanup import cleanup, plan_retention
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots
 from ionbus_parquet_cache.snapshot_manifest import Manifest, file_reference
 from ionbus_parquet_cache.tests.test_local_snapshots import (
@@ -130,6 +131,7 @@ def test_non_dated_shared_file(tmp_path):
 
 def test_cli_previews_one_dataset(store, monkeypatch, capsys):
     args = [
+        "ionbus-cache",
         "cleanup",
         str(store.root.parent),
         store.name,
@@ -152,7 +154,8 @@ def test_cleanup_unknown_dataset(tmp_path, monkeypatch, capsys):
         sys,
         "argv",
         [
-            "cleanup-cache",
+            "ionbus-cache",
+            "cleanup",
             str(tmp_path),
             "Typo",
             "--keep-last",

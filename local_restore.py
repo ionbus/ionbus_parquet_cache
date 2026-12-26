@@ -138,8 +138,10 @@ def republish(
     return result
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="ionbus-cache restore", description=__doc__
+    )
     actions = parser.add_subparsers(dest="operation", required=True)
     for action in ("trim", "undo-trim", "rollback"):
         cmd = actions.add_parser(action)
@@ -156,7 +158,7 @@ def main() -> None:
         cmd.add_argument(
             "--apply", action="store_true", help="Publish the new snapshot"
         )
-    args = vars(parser.parse_args())
+    args = vars(parser.parse_args(argv))
     kind = "non-dated" if args.pop("non_dated", False) else "dated"
     try:
         store = _store(args.pop("cache"), args.pop("dataset"), kind)

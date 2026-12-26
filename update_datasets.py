@@ -1,12 +1,12 @@
 """
 Command-line tool for updating existing DatedParquetDatasets.
 
-Entry point: update-cache
+Entry point: ionbus-cache update
 
 Use this for routine updates of existing datasets. The dataset configuration
 is read from stored metadata - no YAML files required.
 
-To create a new dataset or change its configuration, use yaml-create-datasets instead.
+To create a new dataset or change its configuration, use ionbus-cache create instead.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def update_cache_main(
     dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
 ) -> int:
     """
-    Main entry point for update-cache command.
+    Main entry point for ionbus-cache update command.
 
     Updates existing DatedParquetDatasets using configuration stored in
     their metadata. Does not require YAML files.
@@ -51,7 +51,7 @@ def update_cache_main(
     """
     parser = argparse.ArgumentParser(
         epilog="Run only with trusted configuration and source code. Dry runs also load configured code.",
-        prog="update-cache",
+        prog="ionbus-cache update",
         description="Update existing datasets using stored metadata configuration.",
     )
     parser.add_argument(
@@ -203,7 +203,7 @@ def _run_update(
     if not datasets:
         logger.error(f"Error: No datasets with metadata found in {cache_dir}")
         logger.error(
-            "Hint: Use yaml-create-datasets to create datasets from "
+            "Hint: Use ionbus-cache create to create datasets from "
             "YAML configuration."
         )
         return 1
@@ -335,7 +335,7 @@ def _discover_datasets_from_disk(
 
 
 def main() -> None:
-    """Entry point for update-cache command."""
+    """Entry point for ionbus-cache update command."""
     sys.exit(update_cache_main())
 
 

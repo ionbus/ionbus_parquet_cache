@@ -16,19 +16,19 @@ cd "$PROJECT_DIR"
 # Update futures daily (full range)
 echo ""
 echo "--- Updating futures daily (full range) ---"
-$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache.yaml_create_datasets \
+$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache create \
     --yaml "$CONFIG_DIR/futures_daily.yaml"
 
 # Update equity daily (full range)
 echo ""
 echo "--- Updating equity daily (full range) ---"
-$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache.yaml_create_datasets \
+$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache create \
     --yaml "$CONFIG_DIR/equity_daily.yaml"
 
 # Update equity minute (full range)
 echo ""
 echo "--- Updating equity minute (full range) ---"
-$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache.yaml_create_datasets \
+$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache create \
     --yaml "$CONFIG_DIR/equity_minute.yaml"
 
 # Verify results

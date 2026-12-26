@@ -30,18 +30,7 @@ dependencies = [
 ]
 
 [project.scripts]
-federated-cache = "ionbus_parquet_cache.federated_cli:main"
-publish-catalog = "ionbus_parquet_cache.publish_catalog:main"
-import-npd = "ionbus_parquet_cache.import_npd:import_npd_main"
-repair-cache = "ionbus_parquet_cache.local_repair:main"
-yaml-create-datasets = "ionbus_parquet_cache.yaml_create_datasets:create_cache_main"
-update-cache = "ionbus_parquet_cache.update_datasets:update_cache_main"
-subset-cache = "ionbus_parquet_cache.local_subset:local_subset_main"
-convert-cache = "ionbus_parquet_cache.convert_cache:main"
-sync-cache = "ionbus_parquet_cache.local_sync:main"
-cleanup-cache = "ionbus_parquet_cache.local_cleanup:main"
-restore-cache = "ionbus_parquet_cache.local_restore:main"
-rename-cache = "ionbus_parquet_cache.local_rename:main"
+ionbus-cache = "ionbus_parquet_cache.cli:main"
 
 [project.urls]
 Documentation = "https://github.com/ionbus/ionbus_parquet_cache/blob/main/README.md"

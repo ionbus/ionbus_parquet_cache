@@ -16,19 +16,19 @@ cd "$PROJECT_DIR"
 # Load futures daily (partial - up to 1999-12-31)
 echo ""
 echo "--- Loading futures daily (partial) ---"
-$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache.yaml_create_datasets \
+$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache create \
     --yaml "$CONFIG_DIR/futures_daily_partial.yaml"
 
 # Load equity daily (partial - up to 2023-06-30)
 echo ""
 echo "--- Loading equity daily (partial) ---"
-$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache.yaml_create_datasets \
+$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache create \
     --yaml "$CONFIG_DIR/equity_daily_partial.yaml"
 
 # Load equity minute (partial - up to 2023-06-30)
 echo ""
 echo "--- Loading equity minute (partial) ---"
-$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache.yaml_create_datasets \
+$RUN_ENV $ENV_NAME python -m ionbus_parquet_cache create \
     --yaml "$CONFIG_DIR/equity_minute_partial.yaml"
 
 # Verify results

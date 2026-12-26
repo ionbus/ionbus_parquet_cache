@@ -8,8 +8,10 @@ from ionbus_parquet_cache.exceptions import ParquetCacheError
 from ionbus_parquet_cache.local_snapshots import _store
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="ionbus-cache repair", description=__doc__
+    )
     parser.add_argument("cache")
     parser.add_argument("dataset")
     parser.add_argument("--non-dated", action="store_true")
@@ -22,7 +24,7 @@ def main() -> None:
     parser.add_argument(
         "--dry-run", action="store_true", help="Verify without writing"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     kind = "non-dated" if args.non_dated else "dated"
     try:
         store = _store(args.cache, args.dataset, kind)

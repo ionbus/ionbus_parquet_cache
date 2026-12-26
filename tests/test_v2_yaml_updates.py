@@ -7,6 +7,7 @@ import pytest
 
 import ionbus_parquet_cache as ipc
 from ionbus_parquet_cache import update_datasets, yaml_create_datasets
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.dated_dataset import SnapshotMetadata
 from ionbus_parquet_cache.yaml_config import load_yaml_file
 
@@ -82,14 +83,15 @@ def test_yaml_and_saved_updates(config, tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "yaml-create-datasets",
+            "ionbus-cache",
+            "create",
             str(config),
             "prices",
             "--end-date",
             "2024-01-02",
         ],
     )
-    assert yaml_create_datasets.create_cache_main() == 0
+    assert main() == 0
     prices = ipc.DatedParquetDataset.open(tmp_path, "prices")
     assert prices.schema.field("Date").type == pa.date32()
     assert prices.read_data().Close.tolist() == [10, 20]
@@ -99,8 +101,10 @@ def test_yaml_and_saved_updates(config, tmp_path, monkeypatch):
     assert prices._store.open().header["yaml_config"]["lock_dir"] == "locks"
     assert create(config, "--end-date", "2024-01-03") == 0
     config.unlink()
-    monkeypatch.setattr(sys, "argv", ["update-cache", str(tmp_path)])
-    assert update_datasets.update_cache_main() == 0
+    monkeypatch.setattr(
+        sys, "argv", ["ionbus-cache", "update", str(tmp_path)]
+    )
+    assert main() == 0
     assert prices.refresh()
     assert prices.read_data().Close.tolist() == [10, 20, 30, 40]
     assert prices.read_provenance() == {"previous": "1H4DW01", "scale": 10}

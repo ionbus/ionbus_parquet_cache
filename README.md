@@ -7,13 +7,14 @@ Read a specific snapshot, update a date range, or copy selected datasets
 between local caches. Readers can keep using their selected snapshot while
 a writer publishes the next one.
 
-**Version 2 RC1 supports local filesystem paths.** HTTP, S3 and GCS access
-are planned for a later release.
+**The `ionbus-cache` commands in this guide require the development build
+after RC1.** This build adds HTTP and S3 reads and pulls. The published
+[RC1 guide](https://github.com/ionbus/ionbus_parquet_cache/blob/2.0.0.0rc1/README.md)
+covers the separate commands and local storage available in RC1.
 
 ## Installation
 
-RC1 requires Python 3.9 or newer. Once the candidate is published, choose
-one of these commands.
+Python 3.9 or newer is required. To install RC1, choose one of these commands.
 
 ```bash
 python -m pip install "ionbus-parquet-cache==2.0.0.0rc1"
@@ -181,9 +182,9 @@ leaves the pin unchanged. Discovery and summary across caches remain local.
 ### Pull hosted snapshots for offline use
 
 ```bash
-sync-cache pull https://example.org/market /data/copy --dataset Daily_prices --dry-run
-sync-cache pull https://example.org/market /data/copy --dataset Daily_prices
-sync-cache pull s3://example-bucket/market /data/copy --dataset calendar --kind non-dated
+ionbus-cache sync pull https://example.org/market /data/copy --dataset Daily_prices --dry-run
+ionbus-cache sync pull https://example.org/market /data/copy --dataset Daily_prices
+ionbus-cache sync pull s3://example-bucket/market /data/copy --dataset calendar --kind non-dated
 ```
 
 Name the datasets with `--dataset` or a [sync YAML mapping](docs/design/local_reference.md).
@@ -226,9 +227,9 @@ trusted catalog by local path, HTTP(S) URL or S3 URI.
 
 ```bash
 export IBU_PARQUET_CATALOG="$HOME/.ionbus/catalog.duckdb"
-federated-cache refresh https://example.org/catalog.duckdb
-federated-cache list
-federated-cache search prices
+ionbus-cache catalog refresh https://example.org/catalog.duckdb
+ionbus-cache catalog list
+ionbus-cache catalog search prices
 ```
 
 Search matches names, descriptions and tags. Each result shows its
@@ -256,7 +257,7 @@ have the same name, dated wins by default. Pass
 `dataset_type=DatasetType.NON_DATED` to select the other one after
 importing `DatasetType` from `ionbus_parquet_cache`.
 
-Use `federated-cache refresh --all` to refresh all previously imported
+Use `ionbus-cache catalog refresh --all` to refresh all previously imported
 sites. A failed refresh preserves that site's previous listings. Snapshot
 updates use the dataset's own `latest`, so daily reads and pulls do not
 require a catalog refresh.
@@ -265,7 +266,7 @@ If a trusted site moves, supply the new catalog address and the existing
 site ID. For example, to move the site named `example`, run
 
 ```bash
-federated-cache refresh https://new.example.org/catalog.duckdb --relocate example
+ionbus-cache catalog refresh https://new.example.org/catalog.duckdb --relocate example
 ```
 
 In Python use `catalog.refresh(new_url, relocate="example")`. The site ID
@@ -282,7 +283,7 @@ snapshot.
 
 An explicit `CacheRegistry(catalog="my_sites.duckdb")` or
 `CacheRegistry.instance(catalog="my_sites.duckdb")` overrides the environment.
-The CLI equivalent is `federated-cache --catalog my_sites.duckdb list`.
+The CLI equivalent is `ionbus-cache catalog --catalog my_sites.duckdb list`.
 Without either setting the registry operates without federation.
 
 ### Optional aliases and authentication
@@ -319,31 +320,36 @@ registration order, looking for a dated dataset first within each cache.
 An unavailable root raises an error. You can also pass `cache_name=` with
 an unqualified name.
 
-## Local commands
+## Command-line interface
+
+Run `ionbus-cache --help` to list commands and `ionbus-cache sync --help`
+for help with a particular command. From a source checkout, run
+`python -m ionbus_parquet_cache` from the parent directory in place of
+`ionbus-cache`.
 
 The [local guide](docs/design/local_reference.md) includes a reproducible
-example site and complete command sequences. Run any command with `--help`
-for its arguments.
+example site and complete command sequences.
 
 | Task | Command | Behavior |
 |---|---|---|
-| Create or reconfigure | `yaml-create-datasets` | Reads a trusted YAML file |
-| Update | `update-cache` | Uses saved configuration |
-| Import reference data | `import-npd` | Publishes a complete snapshot |
-| Copy between roots | `sync-cache` | Takes source first for both push and pull |
-| Materialize a dated subset | `subset-cache` | Uses a YAML selection |
-| Recover a pointer | `repair-cache` | Verifies the newest manifest with `--rebuild-latest` |
-| Retire history | `cleanup-cache` | Previews unless given `--apply` |
-| Trim, undo a trim or roll back | `restore-cache` | Previews a new snapshot unless given `--apply` |
-| Rename | `rename-cache` | Previews unless given `--apply` |
-| Import and search site listings | `federated-cache` | Uses the local combined catalog |
-| Publish listings | `publish-catalog` | Builds a DuckDB file from site and listing YAML |
+| Convert a trusted 1.x cache | `ionbus-cache convert` | Writes a separate 2.0 cache |
+| Create or reconfigure | `ionbus-cache create` | Reads a trusted YAML file |
+| Update | `ionbus-cache update` | Uses saved configuration |
+| Import reference data | `ionbus-cache import` | Publishes a complete snapshot |
+| Copy between roots | `ionbus-cache sync` | Takes source first for both push and pull |
+| Materialize a dated subset | `ionbus-cache subset` | Uses a YAML selection |
+| Recover a pointer | `ionbus-cache repair` | Verifies the newest manifest with `--rebuild-latest` |
+| Retire history | `ionbus-cache cleanup` | Previews unless given `--apply` |
+| Trim, undo a trim or roll back | `ionbus-cache restore` | Previews a new snapshot unless given `--apply` |
+| Rename | `ionbus-cache rename` | Previews unless given `--apply` |
+| Import and search site listings | `ionbus-cache catalog` | Uses the local combined catalog |
+| Publish listings | `ionbus-cache publish` | Builds a DuckDB file from site and listing YAML |
 
 ```bash
-yaml-create-datasets /data/market/yaml/prices.yaml Daily_prices --dry-run
-update-cache /data/market Daily_prices --dry-run
-sync-cache pull /data/market /data/copy --dataset Daily_prices --dry-run
-cleanup-cache /data/market Daily_prices --keep-last 5 --grace-seconds 3600
+ionbus-cache create /data/market/yaml/prices.yaml Daily_prices --dry-run
+ionbus-cache update /data/market Daily_prices --dry-run
+ionbus-cache sync pull /data/market /data/copy --dataset Daily_prices --dry-run
+ionbus-cache cleanup /data/market Daily_prices --keep-last 5 --grace-seconds 3600
 ```
 
 Review source and cleaner code before running a YAML creation or update,

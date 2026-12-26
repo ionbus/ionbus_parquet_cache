@@ -4,7 +4,8 @@ Keep dated and reference datasets in local Parquet files. Update a date
 range, read a retained snapshot by ID, or synchronize a selection of
 datasets between caches.
 
-Version 2 RC1 supports local filesystem paths and Python 3.9 or newer.
+Version 2 supports Python 3.9 or newer. Run `ionbus-cache --help` to list
+commands for managing datasets and site catalogs.
 Each dataset publishes its own Parquet manifest and a small `latest`
 pointer. Readers stay on their selected snapshot until refreshed. Assign
 one writer to each dataset.

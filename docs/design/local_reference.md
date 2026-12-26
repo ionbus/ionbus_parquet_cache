@@ -19,6 +19,10 @@ export PYTHONPATH="$PWD/..${PYTHONPATH:+:$PYTHONPATH}"
 python docs/design/build_reference_cache.py /tmp/ionbus-reference
 ```
 
+The examples use the installed `ionbus-cache` command. With the checkout
+on `PYTHONPATH` as above, you can substitute `python -m ionbus_parquet_cache`
+for `ionbus-cache` throughout this guide.
+
 The site has one DuckDB catalog and one cache named `market`. The first
 daily snapshot has one trading day. The second reuses that file and adds
 another day. The quotes dataset has monthly partitions split into instrument
@@ -60,8 +64,8 @@ the sample catalog. Use the same command to preview or republish it.
 
 ```bash
 cd /tmp/ionbus-reference
-publish-catalog site.yaml catalog.duckdb --dry-run
-publish-catalog site.yaml catalog.duckdb
+ionbus-cache publish site.yaml catalog.duckdb --dry-run
+ionbus-cache publish site.yaml catalog.duckdb
 ```
 
 The preview builds a temporary database, reads it back and prints the
@@ -145,15 +149,15 @@ directories. A synced dataset is independently writable.
 
 ## Import a non-dated snapshot
 
-Use the installed `import-npd` command with an existing local cache
+Use the installed `ionbus-cache import` command with an existing local cache
 root, a dataset name and a Parquet file or Hive directory. The example
 copies the reference calendar under a new name.
 
 ```bash
 cache=/tmp/ionbus-reference/market
 source_file="$cache/non-dated/calendar/_data/0T4DW02/data.parquet"
-import-npd "$cache" calendar_copy "$source_file" --dry-run
-import-npd "$cache" calendar_copy "$source_file"
+ionbus-cache import "$cache" calendar_copy "$source_file" --dry-run
+ionbus-cache import "$cache" calendar_copy "$source_file"
 ```
 
 A dry run reads the input, computes checksums and validates the proposed
@@ -181,8 +185,8 @@ non-dated dataset. The preview verifies the same files as the repair.
 
 ```bash
 cache=/tmp/ionbus-reference/market
-repair-cache "$cache" Daily_prices --rebuild-latest --dry-run
-repair-cache "$cache" Daily_prices --rebuild-latest
+ionbus-cache repair "$cache" Daily_prices --rebuild-latest --dry-run
+ionbus-cache repair "$cache" Daily_prices --rebuild-latest
 ```
 
 If the newest manifest or a referenced file fails verification, repair
@@ -205,14 +209,12 @@ python -m pytest tests/test_local_snapshots.py tests/test_site_catalog.py tests/
 
 ## Local sync
 
-The installed `sync-cache` command runs the same local sync as the module below.
-The examples assume the
-reference site above and a new destination outside the source cache.
+Use the reference site above and a new destination outside the source cache.
 
 ```bash
-python -m ionbus_parquet_cache.local_sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy --dry-run
-python -m ionbus_parquet_cache.local_sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy
-python -m ionbus_parquet_cache.local_sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy --dataset Daily_prices --all-snapshots
+ionbus-cache sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy --dry-run
+ionbus-cache sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy
+ionbus-cache sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy --dataset Daily_prices --all-snapshots
 ```
 
 Push and pull both use source first and destination second. Each cache
@@ -242,8 +244,8 @@ include_code: false
 ```
 
 ```bash
-python -m ionbus_parquet_cache.local_sync pull --config /tmp/market-sync.yaml --dry-run
-python -m ionbus_parquet_cache.local_sync pull --config /tmp/market-sync.yaml
+ionbus-cache sync pull --config /tmp/market-sync.yaml --dry-run
+ionbus-cache sync pull --config /tmp/market-sync.yaml
 ```
 
 If the source moves, edit `source_cache` and rerun the command. The
@@ -286,7 +288,7 @@ remain in the selected destination datasets. This can remove independent
 local snapshots. Preview the paths first.
 
 ```bash
-python -m ionbus_parquet_cache.local_sync pull --config /tmp/market-sync.yaml \
+ionbus-cache sync pull --config /tmp/market-sync.yaml \
     --all-snapshots --delete --grace-seconds 3600 --dry-run
 ```
 
@@ -309,7 +311,7 @@ publication, repair and sync. This example previews one dated dataset
 and keeps its newest snapshot.
 
 ```bash
-python -m ionbus_parquet_cache.local_cleanup /tmp/ionbus-reference/market Daily_prices --keep-last 1 --grace-seconds 3600
+ionbus-cache cleanup /tmp/ionbus-reference/market Daily_prices --keep-last 1 --grace-seconds 3600
 ```
 
 Use `--snapshot 0T4DW00` in place of `--keep-last 1` to retire just that
@@ -340,7 +342,7 @@ operations. The preview ID depends on the clock and can change.
 
 ```bash
 cache=/tmp/ionbus-reference/market
-python -m ionbus_parquet_cache.local_restore trim "$cache" Daily_prices --before 2024-01-03
+ionbus-cache restore trim "$cache" Daily_prices --before 2024-01-03
 ```
 
 Trim excludes whole partitions ending before the cutoff. The example
@@ -355,7 +357,7 @@ after applying the trim.
 
 ```bash
 trim_id=$(cat "$cache/Daily_prices/latest")
-python -m ionbus_parquet_cache.local_restore undo-trim "$cache" Daily_prices "$trim_id"
+ionbus-cache restore undo-trim "$cache" Daily_prices "$trim_id"
 ```
 
 Undo requires that exact trim to still be current and the pre-trim
@@ -365,7 +367,7 @@ explicit rollback. Rollback makes the selected snapshot's contents
 current, so later changes will be absent from the new snapshot.
 
 ```bash
-python -m ionbus_parquet_cache.local_restore rollback "$cache" Daily_prices 0T4DW00
+ionbus-cache restore rollback "$cache" Daily_prices 0T4DW00
 ```
 
 Use `--non-dated` for a non-dated rollback. All three operations reuse
@@ -391,8 +393,8 @@ datasets:
 ```
 
 ```bash
-subset-cache /tmp/subset.yaml --dry-run --count
-subset-cache /tmp/subset.yaml
+ionbus-cache subset /tmp/subset.yaml --dry-run --count
+ionbus-cache subset /tmp/subset.yaml
 ```
 
 The Python equivalent is `local_subset("/tmp/subset.yaml")` after
@@ -407,7 +409,7 @@ own result, so one failure can leave other subsets successfully published.
 In history, `base_snapshot` links to the preceding local version and
 `source_snapshot` identifies the input. JSON provenance includes the
 source and destination cache paths and the subset specification path.
-Review them with `sync-cache pull --dry-run` before sharing the subset.
+Review them with `ionbus-cache sync pull --dry-run` before sharing the subset.
 
 ## Create and update dated datasets from trusted configuration
 
@@ -434,7 +436,7 @@ datasets:
 Create the first snapshot with one day of data.
 
 ```bash
-yaml-create-datasets /tmp/ionbus-reference/derived.yaml derived --end-date 2024-01-02
+ionbus-cache create /tmp/ionbus-reference/derived.yaml derived --end-date 2024-01-02
 ```
 
 Once the clock advances to the next second, add the remaining day from
@@ -443,14 +445,14 @@ current manifest. It no longer needs the YAML file. Any configured source
 and cleaner modules must still be available.
 
 ```bash
-update-cache /tmp/ionbus-reference/market derived
+ionbus-cache update /tmp/ionbus-reference/market derived
 ```
 
 Omitting the name selects all dated datasets in the cache, including
 ones without a configured source. Select a name to update one dataset.
 Readers that require chronological order should sort by the date column.
 
-Rerun `yaml-create-datasets` to apply revised YAML settings. Existing
+Rerun `ionbus-cache create` to apply revised YAML settings. Existing
 partition layouts must match. With `--preserve-config`, the command keeps
 the saved configuration and uses the supplied YAML for source, cleaner
 and transform settings during this run. Missing or stale pointers require
@@ -464,12 +466,11 @@ before applying the move.
 
 ```bash
 cache=/tmp/ionbus-reference/market
-rename-cache "$cache" Daily_prices US_daily_prices
-rename-cache "$cache" Daily_prices US_daily_prices --apply
+ionbus-cache rename "$cache" Daily_prices US_daily_prices
+ionbus-cache rename "$cache" Daily_prices US_daily_prices --apply
 ```
 
-From a source checkout use `python -m ionbus_parquet_cache.local_rename`
-in place of `rename-cache`. Add `--non-dated` to select the dataset under
+Add `--non-dated` to select the dataset under
 `non-dated/`. The command checks the pointer, retained manifests and
 referenced file sizes. It refuses an occupied destination, including an
 empty directory or a dangling link.

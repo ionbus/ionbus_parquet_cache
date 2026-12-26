@@ -1,8 +1,7 @@
 """
 Command-line tool and API for creating local DPD subsets.
 
-Entry point:
-    python -m ionbus_parquet_cache.local_subset
+Run with ionbus-cache subset.
 """
 
 from __future__ import annotations
@@ -552,7 +551,7 @@ def local_subset_main(
     """
     parser = argparse.ArgumentParser(
         prog=(
-            "subset-cache"
+            "ionbus-cache subset"
             if issubclass(dataset_cls, DatedParquetDataset)
             else "python -m ionbus_parquet_cache.local_subset"
         ),

@@ -38,7 +38,7 @@ from ionbus_parquet_cache.snapshot_manifest import Manifest
 from ionbus_parquet_cache.snapshot_reader import SnapshotReader, to_pandas
 
 LEGACY_PICKLE_ERROR = (
-    "Version 2 cannot read 1.x pickles. Use convert-cache on a "
+    "Version 2 cannot read 1.x pickles. Use ionbus-cache convert on a "
     "trusted local cache and open the converted directory."
 )
 SNAPSHOT_INFO_PICKLE_PROTOCOL = 4

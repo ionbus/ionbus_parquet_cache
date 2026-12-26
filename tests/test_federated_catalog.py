@@ -17,6 +17,7 @@ from ionbus_parquet_cache import (
     NonDatedParquetDataset,
     ValidationError,
 )
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     build_reference_cache,
 )
@@ -299,7 +300,6 @@ def test_automatic_hosted_alias(object_server, tmp_path, monkeypatch):
 
 
 def test_cli(tmp_path, monkeypatch, capsys):
-    from ionbus_parquet_cache.federated_cli import main
 
     site = tmp_path / "site"
     build_reference_cache(site)
@@ -309,7 +309,7 @@ def test_cli(tmp_path, monkeypatch, capsys):
     )
 
     def run(*args):
-        monkeypatch.setattr("sys.argv", ["federated-cache", *args])
+        monkeypatch.setattr("sys.argv", ["ionbus-cache", "catalog", *args])
         main()
         return capsys.readouterr().out
 
@@ -469,7 +469,6 @@ def test_catalog_retries_transient_lock(tmp_path, monkeypatch):
 
 
 def test_site_relocation_preserves_alias_and_rebinds(tmp_path, monkeypatch):
-    from ionbus_parquet_cache.federated_cli import main
 
     old = tmp_path / "old"
     new = tmp_path / "new"
@@ -494,7 +493,8 @@ def test_site_relocation_preserves_alias_and_rebinds(tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "federated-cache",
+            "ionbus-cache",
+            "catalog",
             "--catalog",
             str(db),
             "refresh",

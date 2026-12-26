@@ -84,7 +84,7 @@ Version 2 readers, writers, sync and maintenance commands never load pickles,
 including provenance. Keep the legacy decoder isolated in the converter.
 
 ```bash
-convert-cache /data/cache-v1 /data/cache-v2 --all-snapshots
+ionbus-cache convert /data/cache-v1 /data/cache-v2 --all-snapshots
 ```
 
 1. Use a trusted source and a new destination root. Leave the source intact
@@ -218,7 +218,7 @@ The default limits are 256 MiB per catalog file, one million rows across
 the core tables and 1 MiB per field measured as UTF-8 text, including
 the complete text representation of a list.
 
-The site operator runs `publish-catalog site.yaml catalog.duckdb`.
+The site operator runs `ionbus-cache publish site.yaml catalog.duckdb`.
 Use `--dry-run` to inspect the public rows first. The
 [local publisher](docs/design/local_reference.md#publish-a-site-catalog)
 combines the site definition with each cache's listing YAML. Key listings
@@ -566,7 +566,7 @@ output, including initialization arguments, local paths, provenance, YAML
 and code. Readers can inspect source code or a versioned link. Reading or
 pulling a snapshot never runs that code.
 
-Extend `sync-cache --dry-run` to show the selected snapshots, metadata,
+Extend `ionbus-cache sync --dry-run` to show the selected snapshots, metadata,
 provenance and files that would be published or deleted. Flag likely local
 paths, including source and destination cache locations and subset specs.
 Use the same selection and exclusion options as a real sync. The preview
@@ -644,7 +644,7 @@ ID opens its manifest directly without consulting `latest`.
   `<ID>.parquet` filenames for that dataset. Exclude staging and
   trimmed files. Validate the selected manifest. Leave the ordinary
   registry entry and the pointer untouched.
-- `repair-cache CACHE DATASET --rebuild-latest` uses the same scan for
+- `ionbus-cache repair CACHE DATASET --rebuild-latest` uses the same scan for
   local datasets. Add `--non-dated` for a non-dated dataset. Verify the
   newest manifest and all referenced files before atomically replacing a
   missing, corrupt or stale pointer. Leave healthy pointers unchanged.

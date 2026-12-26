@@ -6,11 +6,12 @@ import pytest
 from pyarrow import fs
 
 from ionbus_parquet_cache import DatedParquetDataset, NonDatedParquetDataset
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     build_reference_cache,
 )
 from ionbus_parquet_cache.exceptions import SyncError
-from ionbus_parquet_cache.local_sync import main, sync_local
+from ionbus_parquet_cache.local_sync import sync_local
 
 NAME = "Daily_prices"
 FIRST = "0T4DW00"
@@ -103,7 +104,8 @@ def test_http_config(web, tmp_path, monkeypatch):
         sys,
         "argv",
         [
-            "sync-cache",
+            "ionbus-cache",
+            "sync",
             "pull",
             "--config",
             str(config),

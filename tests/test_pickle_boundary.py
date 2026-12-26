@@ -46,7 +46,7 @@ def test_only_conversion_reads_legacy_snapshots(tmp_path, monkeypatch):
                 lambda: prices._read_provenance(ref),
             ):
                 with pytest.raises(
-                    ipc.ValidationError, match="convert-cache"
+                    ipc.ValidationError, match="ionbus-cache convert"
                 ):
                     read()
 

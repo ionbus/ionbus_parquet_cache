@@ -1,8 +1,7 @@
 """
 Command-line tool for importing NonDatedParquetDataset snapshots.
 
-Entry point:
-    python -m ionbus_parquet_cache.import_npd
+Run with ionbus-cache import.
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ def import_npd_main(
     use_v2 = issubclass(dataset_cls, NonDatedParquetDataset)
     parser = argparse.ArgumentParser(
         prog=(
-            "import-npd"
+            "ionbus-cache import"
             if use_v2
             else "python -m ionbus_parquet_cache.import_npd"
         ),

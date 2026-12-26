@@ -143,8 +143,10 @@ def publish_from_yaml(
     return publish_catalog(output, **definition)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="ionbus-cache publish", description=__doc__
+    )
     parser.add_argument("site", help="Site YAML file")
     parser.add_argument("output", help="Local DuckDB catalog")
     parser.add_argument(
@@ -152,7 +154,7 @@ def main() -> None:
         action="store_true",
         help="Validate and show public rows without replacing the catalog",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         export_id = publish_from_yaml(
             _local_root(args.site),

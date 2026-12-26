@@ -7,7 +7,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import ionbus_parquet_cache as ipc
-from ionbus_parquet_cache import import_npd, local_repair
+from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.local_snapshots import _store
 from ionbus_parquet_cache.tests.test_local_snapshots import (
     FIRST,
@@ -32,18 +32,32 @@ def run_import(monkeypatch, cache, source, *args):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["import-npd", str(cache), "calendar", str(source), *args],
+        [
+            "ionbus-cache",
+            "import",
+            str(cache),
+            "calendar",
+            str(source),
+            *args,
+        ],
     )
-    return import_npd.import_npd_main()
+    return main()
 
 
 def run_repair(monkeypatch, cache, *args):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["repair-cache", str(cache), "calendar", "--rebuild-latest", *args],
+        [
+            "ionbus-cache",
+            "repair",
+            str(cache),
+            "calendar",
+            "--rebuild-latest",
+            *args,
+        ],
     )
-    local_repair.main()
+    main()
 
 
 @pytest.mark.parametrize("directory", [False, True])
