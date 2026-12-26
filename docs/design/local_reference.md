@@ -10,8 +10,9 @@ back it up and review both histories before restoring a known-good copy
 in a separate root.
 
 The installed v2 commands are `convert-cache`, `sync-cache`, `cleanup-cache`,
-`restore-cache`, `rename-cache` and `subset-cache`. Use `convert-cache` only
-with trusted 1.x input. The other commands operate on local v2 caches.
+`restore-cache`, `rename-cache`, `subset-cache`, `yaml-create-datasets` and
+`update-cache`. Use `convert-cache` only with trusted 1.x input. The other
+commands operate on local v2 caches.
 
 Staged files use normal file permissions subject to the process umask and
 directory ACLs. For example, a umask of `022` normally produces `0644` files.
@@ -359,6 +360,53 @@ In history, `base_snapshot` links to the preceding local version and
 `source_snapshot` identifies the input. JSON provenance includes the
 source and destination cache paths and the subset specification path.
 Review them with `sync-cache pull --dry-run` before sharing the subset.
+
+## Create and update dated datasets from trusted configuration
+
+**Review the configuration and code before running either command.**
+Both commands load configured sources and cleaners, including during
+`--dry-run`. The preview skips publication but can call source preparation
+and availability methods. Reading or syncing a snapshot does not execute
+those hooks.
+
+Save this as `/tmp/ionbus-reference/derived.yaml`. The cache path resolves
+relative to the YAML file. The built-in `DPDSource` reads a v2 dataset in
+the same cache. Use `dpd_cache_path` or a registered `dpd_cache_name` in
+`source_init_args` to read another local cache.
+
+```yaml
+cache_dir: market
+datasets:
+  derived:
+    source_class_name: DPDSource
+    source_init_args: {dpd_name: Daily_prices}
+    date_partition: day
+```
+
+Create the first snapshot with one day of data.
+
+```bash
+yaml-create-datasets /tmp/ionbus-reference/derived.yaml derived --end-date 2024-01-02
+```
+
+Once the clock advances to the next second, add the remaining day from
+the source. The second command uses the configuration captured in the
+current manifest. It no longer needs the YAML file. Any configured source
+and cleaner modules must still be available.
+
+```bash
+update-cache /tmp/ionbus-reference/market derived
+```
+
+Omitting the name selects all dated datasets in the cache, including
+ones without a configured source. Select a name to update one dataset.
+Readers that require chronological order should sort by the date column.
+
+Rerun `yaml-create-datasets` to apply revised YAML settings. Existing
+partition layouts must match. With `--preserve-config`, the command keeps
+the saved configuration and uses the supplied YAML for source, cleaner
+and transform settings during this run. Missing or stale pointers require
+repair before updating an existing dataset.
 
 ## Rename a local dataset
 

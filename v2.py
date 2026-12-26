@@ -15,7 +15,6 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from pydantic import PrivateAttr
 
-from ionbus_parquet_cache.bucketing import INSTRUMENT_BUCKET_COL
 from ionbus_parquet_cache.cache_registry import CacheRegistry as BaseRegistry
 from ionbus_parquet_cache.cache_registry import DatasetType
 from ionbus_parquet_cache.dated_dataset import (
@@ -24,9 +23,8 @@ from ionbus_parquet_cache.dated_dataset import (
 from ionbus_parquet_cache.dated_dataset import (
     FileMetadata,
     SnapshotMetadata,
-    _resolve_dpd_lock_dir,
     dpd_config_for_metadata,
-    dpd_config_from_mapping,
+    dpd_from_metadata_config,
 )
 from ionbus_parquet_cache.exceptions import (
     SnapshotNotFoundError,
@@ -87,6 +85,18 @@ def _store(cache_dir: str | Path, name: str, kind: str) -> LocalSnapshots:
     return LocalSnapshots(
         local_path(_local_root(cache_dir), path), name, kind
     )
+
+
+def _update_store(cache_dir: str | Path, name: str) -> LocalSnapshots:
+    """Validate a local update target before loading configured code."""
+    store = _store(cache_dir, name, "dated")
+    if name.casefold() in {"code", "yaml", "non-dated"} or ":" in name:
+        raise ValidationError(f"Reserved dataset name: {name}")
+    if store.root.is_symlink() or (
+        store.root.exists() and not store.root.is_dir()
+    ):
+        raise ValidationError(f"Invalid update directory: {store.root}")
+    return store
 
 
 def _lineage(value: dict | None) -> SnapshotLineage | None:
@@ -248,17 +258,9 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
 
     @classmethod
     def _from_config(cls, cache_dir, name, settings):
-        config = dpd_config_from_mapping(settings)
-        config["partition_columns"] = [
-            key
-            for key in config.get("partition_columns", [])
-            if key != INSTRUMENT_BUCKET_COL
-        ]
-        if config.get("lock_dir") is not None:
-            config["lock_dir"] = _resolve_dpd_lock_dir(
-                cache_dir, config["lock_dir"]
-            )
-        return cls(cache_dir=cache_dir, name=name, **config)
+        return dpd_from_metadata_config(
+            cache_dir, name, settings, dataset_cls=cls
+        )
 
     def _pin(self, manifest: Manifest) -> None:
         h = manifest.header
@@ -606,7 +608,8 @@ class CacheRegistry(BaseRegistry):
             NonDatedParquetDataset,
         )
 
-    def discover_dpds(self, cache_path):
+    @staticmethod
+    def discover_dpds(cache_path):
         root = Path(cache_path)
         if not root.is_dir():
             return {}

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ionbus_utils.logging_utils import logger
 
+from ionbus_parquet_cache import v2
 from ionbus_parquet_cache.dated_dataset import (
     DatedParquetDataset,
     SnapshotMetadata,
@@ -26,12 +27,17 @@ from ionbus_parquet_cache.dated_dataset import (
 from ionbus_parquet_cache.exceptions import (
     ConfigurationError,
     DataSourceError,
+    SnapshotNotFoundError,
 )
 from ionbus_parquet_cache.layout_guard import check_legacy_cache
 from ionbus_parquet_cache.snapshot import dpd_metadata_suffix
 
 
-def update_cache_main(args: list[str] | None = None) -> int:
+def update_cache_main(
+    args: list[str] | None = None,
+    *,
+    dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
+) -> int:
     """
     Main entry point for update-cache command.
 
@@ -42,6 +48,7 @@ def update_cache_main(args: list[str] | None = None) -> int:
         Exit code (0 for success, non-zero for errors).
     """
     parser = argparse.ArgumentParser(
+        epilog="Run only with trusted configuration and source code. Dry runs also load configured code.",
         prog="update-cache",
         description="Update existing datasets using stored metadata configuration.",
     )
@@ -138,6 +145,7 @@ def update_cache_main(args: list[str] | None = None) -> int:
     # Run update
     try:
         return _run_update(
+            dataset_cls=dataset_cls,
             cache_dir=parsed.cache_dir,
             dataset_name=parsed.dataset_name,
             start_date=start_date,
@@ -163,16 +171,33 @@ def _run_update(
     restate: bool,
     dry_run: bool,
     verbose: bool,
+    dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
 ) -> int:
     """Execute update using stored metadata configuration."""
-    cache_path = Path(cache_dir)
+    use_v2 = issubclass(dataset_cls, v2.DatedParquetDataset)
+    cache_path = (v2._local_root if use_v2 else Path)(cache_dir)
     if not cache_path.exists():
         logger.error(f"Error: Cache directory not found: {cache_dir}")
         return 1
 
-    check_legacy_cache(cache_path)
-    # Discover datasets from disk
-    datasets = _discover_datasets_from_disk(cache_path)
+    if use_v2:
+        names = (
+            [dataset_name]
+            if dataset_name
+            else v2.CacheRegistry.discover_dpds(cache_path)
+        )
+        datasets = {}
+        for name in names:
+            store = v2._update_store(cache_path, name)
+            current = store.current_for_write()
+            if current is None:
+                raise SnapshotNotFoundError(f"No v2 snapshots for {name}")
+            datasets[name] = dataset_cls.open(
+                cache_path, name, snapshot=current
+            )
+    else:
+        check_legacy_cache(cache_path)
+        datasets = _discover_datasets_from_disk(cache_path)
     if not datasets:
         logger.error(f"Error: No datasets with metadata found in {cache_dir}")
         logger.error(
@@ -300,6 +325,11 @@ def _discover_datasets_from_disk(
             continue
 
     return datasets
+
+
+def v2_main() -> int:
+    """Installed command for local v2 caches."""
+    return update_cache_main(dataset_cls=v2.DatedParquetDataset)
 
 
 def main() -> None:

@@ -125,12 +125,15 @@ def dpd_from_config(
     cache_dir: str | Path,
     name: str,
     config: Mapping[str, Any],
+    *,
+    dataset_cls: type[DatedParquetDataset] | None = None,
 ) -> "DatedParquetDataset":
     """Construct a DPD from portable user-authored config."""
     return _dpd_from_config(
         cache_dir,
         name,
         config,
+        dataset_cls=dataset_cls,
         strip_runtime_bucket_column=False,
     )
 
@@ -141,6 +144,7 @@ def _dpd_from_config(
     config: Mapping[str, Any],
     *,
     strip_runtime_bucket_column: bool,
+    dataset_cls: type[DatedParquetDataset] | None,
 ) -> "DatedParquetDataset":
     """Construct a DPD with caller-selected runtime cleanup."""
     kwargs = dpd_config_from_mapping(config)
@@ -161,7 +165,8 @@ def _dpd_from_config(
                 if col != INSTRUMENT_BUCKET_COL
             ]
 
-    return DatedParquetDataset(
+    cls = dataset_cls or DatedParquetDataset
+    return cls(
         cache_dir=cache_dir,
         name=name,
         **kwargs,
@@ -172,12 +177,15 @@ def dpd_from_metadata_config(
     cache_dir: str | Path,
     name: str,
     config: Mapping[str, Any],
+    *,
+    dataset_cls: type[DatedParquetDataset] | None = None,
 ) -> "DatedParquetDataset":
     """Construct a DPD from trusted runtime snapshot metadata config."""
     return _dpd_from_config(
         cache_dir,
         name,
         config,
+        dataset_cls=dataset_cls,
         strip_runtime_bucket_column=True,
     )
 
@@ -907,7 +915,11 @@ class DatedParquetDataset(ParquetDataset):
         return table
 
     def _publish_update(
-        self, *, suffix: str, provenance_payload: dict[str, Any], **kwargs: Any
+        self,
+        *,
+        suffix: str,
+        provenance_payload: dict[str, Any],
+        **kwargs: Any,
     ) -> str:
         """Publish a 1.x update and clean up any unpublished sidecar."""
         ref = None
@@ -1486,7 +1498,8 @@ class DatedParquetDataset(ParquetDataset):
         # clear which run it belongs to. Cleaned up after publish.
         plan_suffix = generate_snapshot_suffix()
         temp_dir = self.dataset_dir / f"_tmp_{plan_suffix}"
-        temp_dir.mkdir(parents=True, exist_ok=True)
+        if not dry_run:
+            temp_dir.mkdir(parents=True, exist_ok=False)
         try:
             plan = build_update_plan(
                 self, specs, temp_dir, suffix=plan_suffix
@@ -1512,7 +1525,7 @@ class DatedParquetDataset(ParquetDataset):
             # Clean up temp dir
             import shutil
 
-            if temp_dir.exists():
+            if not dry_run and temp_dir.exists():
                 shutil.rmtree(temp_dir, ignore_errors=True)
 
         return suffix

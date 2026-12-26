@@ -25,7 +25,10 @@ from ionbus_parquet_cache.dated_dataset import (
     dpd_config_for_metadata,
     dpd_from_config,
 )
-from ionbus_parquet_cache.exceptions import ConfigurationError, ValidationError
+from ionbus_parquet_cache.exceptions import (
+    ConfigurationError,
+    ValidationError,
+)
 from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
 
 
@@ -81,16 +84,22 @@ class DatasetConfig:
     cleaning_class_name: str | None = None
     cleaning_init_args: dict[str, Any] = field(default_factory=dict)
 
-    def to_dpd(self) -> "DatedParquetDataset":
+    def to_dpd(
+        self, *, dataset_cls: type[DatedParquetDataset] = DatedParquetDataset
+    ) -> DatedParquetDataset:
         """
         Create a DatedParquetDataset from this configuration.
 
         Returns:
             A configured DatedParquetDataset instance.
         """
-        return dpd_from_config(self.cache_dir, self.name, self.__dict__)
+        return dpd_from_config(
+            self.cache_dir, self.name, self.__dict__, dataset_cls=dataset_cls
+        )
 
-    def to_yaml_config(self) -> dict[str, Any]:
+    def to_yaml_config(
+        self, *, dpd: DatedParquetDataset | None = None
+    ) -> dict[str, Any]:
         """
         Convert to a dict suitable for storing in snapshot metadata.
 
@@ -100,7 +109,8 @@ class DatasetConfig:
         Returns:
             Dict with all configuration fields.
         """
-        dpd = self.to_dpd()
+        if dpd is None:
+            dpd = self.to_dpd()
         config = {
             **dpd_config_for_metadata(dpd, self.__dict__),
             # Source settings

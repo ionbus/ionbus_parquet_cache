@@ -481,6 +481,9 @@ class DPDSource(DataSource):
         if self._source_dpd is not None:
             return self._source_dpd
 
+        from ionbus_parquet_cache import v2
+
+        use_v2 = isinstance(self.dataset, v2.DatedParquetDataset)
         # If cache name provided, use CacheRegistry
         if self.dpd_cache_name:
             from ionbus_parquet_cache.cache_registry import (
@@ -488,7 +491,9 @@ class DPDSource(DataSource):
                 DatasetType,
             )
 
-            registry = CacheRegistry.instance()
+            registry = (
+                v2.CacheRegistry if use_v2 else CacheRegistry
+            ).instance()
             dpd = registry.get_dataset(
                 self.dpd_name,
                 cache_name=self.dpd_cache_name,
@@ -501,6 +506,12 @@ class DPDSource(DataSource):
                 )
             # dpd is guaranteed to be DatedParquetDataset due to dataset_type
             self._source_dpd = dpd  # type: ignore[assignment]
+            return self._source_dpd
+
+        if use_v2:
+            self._source_dpd = v2.DatedParquetDataset.open(
+                self.dpd_cache_path, self.dpd_name
+            )
             return self._source_dpd
 
         # Try to load from YAML config first

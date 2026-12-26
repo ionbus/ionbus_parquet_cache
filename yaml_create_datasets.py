@@ -18,7 +18,11 @@ from typing import Any
 
 from ionbus_utils.logging_utils import logger
 
-from ionbus_parquet_cache.dated_dataset import dpd_from_metadata_config
+from ionbus_parquet_cache import v2
+from ionbus_parquet_cache.dated_dataset import (
+    DatedParquetDataset,
+    dpd_from_metadata_config,
+)
 from ionbus_parquet_cache.exceptions import (
     ConfigurationError,
     DataSourceError,
@@ -86,7 +90,11 @@ def check_config_consistency(
     return errors
 
 
-def create_cache_main(args: list[str] | None = None) -> int:
+def create_cache_main(
+    args: list[str] | None = None,
+    *,
+    dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
+) -> int:
     """
     Main entry point for yaml-create-datasets command.
 
@@ -96,6 +104,7 @@ def create_cache_main(args: list[str] | None = None) -> int:
         Exit code (0 for success, non-zero for errors).
     """
     parser = argparse.ArgumentParser(
+        epilog="Run only with trusted configuration and source code. Dry runs also load configured code.",
         prog="yaml-create-datasets",
         description="Create or update datasets from YAML configuration.",
     )
@@ -203,6 +212,7 @@ def create_cache_main(args: list[str] | None = None) -> int:
     # Run update
     try:
         return _run_create_from_yaml(
+            dataset_cls=dataset_cls,
             yaml_path=yaml_path,
             dataset_name=parsed.dataset_name,
             start_date=start_date,
@@ -230,15 +240,19 @@ def _run_create_from_yaml(
     dry_run: bool,
     preserve_config: bool,
     verbose: bool,
+    dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
 ) -> int:
     """Execute update using a YAML configuration file."""
+    use_v2 = issubclass(dataset_cls, v2.DatedParquetDataset)
     # Read YAML to check for cache_dir
     with open(yaml_path) as f:
         raw_yaml = load_yaml_metadata(f)
 
     # Determine cache_dir: from YAML or default to parent of YAML file's dir
     if raw_yaml and "cache_dir" in raw_yaml:
-        cache_path = Path(raw_yaml["cache_dir"])
+        cache_path = (v2._local_root if use_v2 else Path)(
+            raw_yaml["cache_dir"]
+        )
         if not cache_path.is_absolute():
             # Relative paths are relative to the YAML file's directory
             cache_path = yaml_path.parent / cache_path
@@ -255,7 +269,8 @@ def _run_create_from_yaml(
     if verbose:
         logger.info(f"Using cache directory: {cache_path}")
 
-    check_legacy_cache(cache_path)
+    if not use_v2:
+        check_legacy_cache(cache_path)
     # Load configs from the YAML file
     configs = load_yaml_file(yaml_path, cache_path)
     if not configs:
@@ -278,57 +293,54 @@ def _run_create_from_yaml(
             logger.info(f"Processing {name}...")
 
         try:
-            dpd = config.to_dpd()
-            yaml_config = config.to_yaml_config()
-            stored_config = None  # Will be set if metadata exists
-
-            # Check consistency with stored metadata if it exists
-            try:
-                dpd._metadata = dpd._load_metadata()
-                stored_config = dpd._metadata.yaml_config
-
-                if preserve_config:
-                    # Use stored config for DPD structure, only use YAML for source
-                    if verbose:
-                        logger.info(f"  {name}: Preserving existing config")
-                    metadata = dpd._metadata
-                    dpd = dpd_from_metadata_config(
-                        cache_path,
-                        name,
-                        stored_config,
-                    )
+            dpd = config.to_dpd(dataset_cls=dataset_cls)
+            yaml_config = config.to_yaml_config(dpd=dpd)
+            stored_config = None
+            if use_v2:
+                # A broken pointer is never evidence of a new dataset.
+                store = v2._update_store(cache_path, name)
+                current = store.current_for_write()
+                if current is not None:
+                    if preserve_config:
+                        dpd = dataset_cls.open(
+                            cache_path, name, snapshot=current
+                        )
+                    else:
+                        dpd._pin(store.open(current))
+                    stored_config = dpd._metadata.yaml_config
+            else:
+                try:
+                    metadata = dpd._load_metadata()
+                except SnapshotNotFoundError:
+                    metadata = None
+                if metadata is not None:
+                    stored_config = metadata.yaml_config
+                    if preserve_config:
+                        dpd = dpd_from_metadata_config(
+                            cache_path, name, stored_config
+                        )
                     dpd._metadata = metadata
                     dpd.current_suffix = metadata.suffix
-                else:
-                    errors = check_config_consistency(
-                        yaml_config, stored_config, name
-                    )
-                    if errors:
-                        logger.error(
-                            f"  {name}: ERROR - YAML config differs from "
-                            "stored metadata:"
-                        )
-                        for err in errors:
-                            logger.error(err)
-                        logger.error(
-                            "  These fields cannot be changed. Use a new "
-                            "dataset name, fix the YAML config, or use "
-                            "--preserve-config."
-                        )
-                        error_count += 1
-                        continue
 
-            except SnapshotNotFoundError:
-                # No existing metadata - this is a new dataset
-                if preserve_config:
-                    logger.error(
-                        f"  {name}: ERROR - --preserve-config requires "
-                        "existing metadata"
+            if preserve_config:
+                if stored_config is None:
+                    raise ConfigurationError(
+                        "--preserve-config requires existing metadata"
                     )
-                    error_count += 1
-                    continue
                 if verbose:
-                    logger.info(f"  {name}: Creating new dataset")
+                    logger.info(f"  {name}: Preserving existing config")
+            elif stored_config is not None:
+                errors = check_config_consistency(
+                    yaml_config, stored_config, name
+                )
+                if errors:
+                    raise ConfigurationError(
+                        "YAML config differs from stored metadata:\n"
+                        + "\n".join(errors)
+                        + "\nUse a new dataset name, fix the YAML config, or use --preserve-config."
+                    )
+            elif verbose:
+                logger.info(f"  {name}: Creating new dataset")
 
             source = config.create_source(dpd)
             cleaner = config.create_cleaner(dpd)
@@ -384,6 +396,11 @@ def _run_create_from_yaml(
         )
 
     return 1 if error_count > 0 else 0
+
+
+def v2_main() -> int:
+    """Installed command for local v2 caches."""
+    return create_cache_main(dataset_cls=v2.DatedParquetDataset)
 
 
 def main() -> None:
