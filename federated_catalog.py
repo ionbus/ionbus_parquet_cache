@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import RLock
@@ -9,7 +10,10 @@ from urllib.parse import unquote, urlsplit
 
 import duckdb
 
-from ionbus_parquet_cache.exceptions import ValidationError
+from ionbus_parquet_cache.exceptions import (
+    ConfigurationError,
+    ValidationError,
+)
 from ionbus_parquet_cache.http_snapshots import (
     _HttpObjects,
     _validate_http_cache,
@@ -95,11 +99,28 @@ def _fetch(source, limit, get_client, filesystem, anonymous):
         return read_catalog(path, max_bytes=limit)
 
 
+def catalog_path(path=None):
+    """Resolve the local combined database, leaving federation opt-in."""
+    if path is None:
+        path = os.environ.get("IBU_PARQUET_CATALOG", "").strip()
+    if not path:
+        return None
+    if "://" in str(path):
+        raise ConfigurationError(
+            "IBU_PARQUET_CATALOG requires a local DuckDB path"
+        )
+    return Path(path).expanduser().resolve()
+
+
 class FederatedCatalog:
     """Combine complete site exports in a user-owned DuckDB database."""
 
-    def __init__(self, path):
-        self.path = Path(path).resolve()
+    def __init__(self, path=None):
+        self.path = catalog_path(path)
+        if self.path is None:
+            raise ConfigurationError(
+                "Specify a catalog path or set IBU_PARQUET_CATALOG"
+            )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._clients = {}
         with _LOCK, duckdb.connect(str(self.path)) as con:
@@ -236,7 +257,9 @@ class FederatedCatalog:
     def caches(self):
         """List every advertised cache, including caches with no datasets."""
         with _LOCK, duckdb.connect(str(self.path), read_only=True) as con:
-            return con.execute("""SELECT c.*, a.alias FROM caches c
+            return con.execute("""SELECT c.*,
+                coalesce(a.alias,c.site_id || '_' || c.cache_id) AS alias
+                FROM caches c
                 LEFT JOIN cache_aliases a USING(site_id,cache_id)
                 ORDER BY c.site_id,c.cache_id""").fetchdf()
 
@@ -244,7 +267,8 @@ class FederatedCatalog:
         """Search offline by literal name, description or tag across all sites."""
         with _LOCK, duckdb.connect(str(self.path), read_only=True) as con:
             return con.execute(
-                """SELECT d.*, a.alias, c.root_uri
+                """SELECT d.*,
+                coalesce(a.alias,c.site_id || '_' || c.cache_id) AS alias, c.root_uri
                 FROM datasets d JOIN caches c USING(site_id,cache_id)
                 LEFT JOIN cache_aliases a USING(site_id,cache_id)
                 WHERE contains(lower(d.name), lower(?))
@@ -253,6 +277,25 @@ class FederatedCatalog:
                 ORDER BY d.name,d.site_id,d.cache_id,d.kind""",
                 [text] * 3,
             ).fetchdf()
+
+    def _bind_alias(self, registry, alias):
+        """Resolve the whole alias, without parsing underscores or contacting a site."""
+        with _LOCK:
+            with duckdb.connect(str(self.path), read_only=True) as con:
+                matches = con.execute(
+                    """
+                    SELECT c.site_id,c.cache_id FROM caches c
+                    LEFT JOIN cache_aliases a USING(site_id,cache_id)
+                    WHERE coalesce(a.alias,c.site_id || '_' || c.cache_id)=?
+                    LIMIT 2""",
+                    [alias],
+                ).fetchall()
+            if len(matches) > 1:
+                raise ValidationError(
+                    f"Ambiguous catalog alias {alias!r}. Register a distinct alias."
+                )
+            if matches:
+                return self.register(registry, *matches[0], alias=alias)
 
     def register(
         self, registry, site_id, cache_id, *, alias=None, root=None, **auth
@@ -271,16 +314,17 @@ class FederatedCatalog:
                 raise ValidationError("Unknown site or cache")
             source, advertised, saved, old_root = row
             alias = alias or saved or f"{site_id}_{cache_id}"
+            if not alias.strip() or ":" in alias:
+                raise ValidationError("Invalid cache alias")
             if (
-                not alias.strip()
-                or ":" in alias
-                or (saved and saved != alias)
-            ):
-                raise ValidationError("Invalid or conflicting saved alias")
-            if (
-                not saved
+                saved != alias
                 and con.execute(
-                    "SELECT 1 FROM cache_aliases WHERE alias=?", [alias]
+                    """SELECT 1 FROM cache_aliases WHERE alias=?
+                    UNION ALL SELECT 1 FROM caches c
+                    LEFT JOIN cache_aliases a USING(site_id,cache_id)
+                    WHERE a.alias IS NULL AND c.site_id || '_' || c.cache_id=?
+                    AND (c.site_id<>? OR c.cache_id<>?)""",
+                    [alias, alias, *key],
                 ).fetchone()
             ):
                 raise ValidationError(
@@ -305,9 +349,11 @@ class FederatedCatalog:
                     "INSERT INTO cache_aliases VALUES (?, ?, ?, ?)",
                     [*key, alias, location],
                 )
-            elif location != old_root:
+            elif location != old_root or alias != saved:
                 con.execute(
-                    "UPDATE cache_aliases SET root=? WHERE site_id=? AND cache_id=?",
-                    [location, *key],
+                    "UPDATE cache_aliases SET alias=?,root=? WHERE site_id=? AND cache_id=?",
+                    [alias, location, *key],
                 )
+                if alias != saved:
+                    registry._forget_site(saved, (source, site_id, cache_id))
             return alias

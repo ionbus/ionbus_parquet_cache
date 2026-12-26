@@ -19,6 +19,7 @@ from ionbus_parquet_cache.site_catalog import publish_catalog, read_catalog
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
     monkeypatch.delenv("IBU_PARQUET_CACHE", raising=False)
+    monkeypatch.delenv("IBU_PARQUET_CATALOG", raising=False)
 
 
 def export(path, site_id="example", root="market", empty=False):
@@ -230,3 +231,134 @@ def test_same_identity_from_another_database_cannot_redirect_alias(tmp_path):
         registry.get_cache_path("example_market")
         == tmp_path / "first" / "market"
     )
+
+
+def test_env_registry_and_alias_override(tmp_path, monkeypatch):
+    from ionbus_parquet_cache import ConfigurationError
+
+    CacheRegistry.reset()
+    monkeypatch.delenv("IBU_PARQUET_CATALOG", raising=False)
+    with pytest.raises(ConfigurationError):
+        CacheRegistry().search()
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    monkeypatch.setenv(
+        "IBU_PARQUET_CATALOG", str(tmp_path / "combined.duckdb")
+    )
+    catalog = FederatedCatalog()
+    catalog.refresh(site / "catalog.duckdb")
+    try:
+        registry = CacheRegistry.instance()
+        assert registry.search("price").alias.tolist() == ["example_market"]
+        assert registry.get_dataset("Daily_prices") is None
+        assert registry.read_data(
+            "calendar", cache_name="example_market"
+        ).Exchange.tolist() == ["Example"]
+        assert registry.get_dataset("calendar") is None
+        registry.catalog.register(
+            registry, "example", "market", alias="short"
+        )
+        assert registry.get_cache_path("example_market") is None
+        assert CacheRegistry().to_table("short:Daily_prices").num_rows == 2
+        registry.add_cache("independent", site / "market")
+        other = tmp_path / "other.duckdb"
+        assert CacheRegistry(catalog=other).search().empty
+        assert (
+            CacheRegistry.instance(catalog=other).get_cache_path("short")
+            is None
+        )
+        assert CacheRegistry.instance().search().empty
+        assert registry.get_cache_path("independent") == site / "market"
+    finally:
+        CacheRegistry.reset()
+
+
+def test_automatic_hosted_alias(object_server, tmp_path, monkeypatch):
+    pytest.importorskip("aiohttp")
+    pytest.importorskip("fsspec")
+    url, root, requests, errors = object_server
+    db = tmp_path / "sites.duckdb"
+    FederatedCatalog(db).refresh(url.rsplit("/", 1)[0] + "/catalog.duckdb")
+    requests.clear()
+    monkeypatch.setenv("IBU_PARQUET_CATALOG", str(db))
+    reg = CacheRegistry()
+    assert len(reg.search()) == 3
+    assert reg.get_dataset("Daily_prices") is None
+    assert reg.get_dataset("example_market:unknown") is None
+    assert not requests
+    reg.pull("example_market:calendar", tmp_path / "copy")
+    assert all("/non-dated/calendar/" in path for path, *_ in requests)
+    assert reg.to_table("example_market:Daily_prices").num_rows == 2
+
+
+def test_cli(tmp_path, monkeypatch, capsys):
+    from ionbus_parquet_cache.federated_cli import main
+
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    source = site / "catalog.duckdb"
+    monkeypatch.setenv(
+        "IBU_PARQUET_CATALOG", str(tmp_path / "catalog.duckdb")
+    )
+
+    def run(*args):
+        monkeypatch.setattr("sys.argv", ["federated-cache", *args])
+        main()
+        return capsys.readouterr().out
+
+    assert "example" in run("refresh", str(source))
+    assert "example_market" in run("list")
+    assert "Daily_prices" in run("search", "price")
+    assert "Daily_prices" not in run(
+        "--catalog", str(tmp_path / "empty.duckdb"), "search", "price"
+    )
+    export(source, empty=True)
+    assert "example" in run("refresh", "--all")
+    assert FederatedCatalog().search().empty
+    source.unlink()
+    with pytest.raises(SystemExit, match="1"):
+        run("refresh", "--all")
+    assert "example_market" in run("list")
+
+
+def test_automatic_alias_tracks_listing_changes(tmp_path):
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    source = site / "catalog.duckdb"
+    db = tmp_path / "db.duckdb"
+    catalog = FederatedCatalog(db)
+    catalog.refresh(source)
+    registry = CacheRegistry(catalog=db)
+    prices = registry.get_dataset("example_market:Daily_prices")
+    assert prices is not None
+    catalog.refresh(source)
+    assert registry.get_dataset("example_market:Daily_prices") is prices
+    export(source, empty=True)
+    catalog.refresh(source)
+    assert registry.get_dataset("example_market:Daily_prices") is None
+
+
+def test_ambiguous_generated_alias(tmp_path):
+    db = tmp_path / "combined.duckdb"
+    catalog = FederatedCatalog(db)
+    for site, cache in [("a_b", "c"), ("a", "b_c")]:
+        source = tmp_path / f"{site}.duckdb"
+        publish_catalog(
+            source,
+            site=dict(site_id=site, name=site, catalog_uri=source.name),
+            caches=[
+                dict(
+                    site_id=site,
+                    cache_id=cache,
+                    name=cache,
+                    root_uri="market",
+                )
+            ],
+            datasets=[],
+        )
+        catalog.refresh(source)
+    registry = CacheRegistry(catalog=db)
+    with pytest.raises(ValidationError, match="Ambiguous"):
+        registry.get_cache_path("a_b_c")
+    catalog.register(registry, "a", "b_c", alias="short")
+    assert registry.get_cache_path("a_b_c") == tmp_path / "market"

@@ -22,8 +22,13 @@ from ionbus_parquet_cache.dated_dataset import (
     dpd_from_metadata_config,
 )
 from ionbus_parquet_cache.exceptions import (
+    ConfigurationError,
     SnapshotNotFoundError,
     ValidationError,
+)
+from ionbus_parquet_cache.federated_catalog import (
+    FederatedCatalog,
+    catalog_path,
 )
 from ionbus_parquet_cache.http_snapshots import (
     HttpSnapshots,
@@ -958,11 +963,81 @@ class CacheRegistry(_LegacyCacheRegistry):
 
     _instance = None
 
-    def __init__(self):
+    def __init__(self, *, catalog=None):
+        self.catalog = self._catalog(catalog)
+        self._automatic = {}
         self._sites = {}
         self._remotes = {}
         self._non_dated_defaults = set()
         super().__init__()
+
+    @staticmethod
+    def _catalog(value):
+        if isinstance(value, FederatedCatalog):
+            return value
+        path = catalog_path(value)
+        return FederatedCatalog(path) if path else None
+
+    @classmethod
+    def instance(cls, *, catalog=None, **named_paths):
+        """Configure the singleton once, optionally selecting a local catalog."""
+        if cls._instance is None:
+            cls._instance = cls(catalog=catalog)
+        elif catalog is not None:
+            reg = cls._instance
+            if isinstance(catalog, FederatedCatalog):
+                changed = catalog is not reg.catalog
+            else:
+                changed = catalog_path(catalog) != getattr(
+                    reg.catalog, "path", None
+                )
+            if changed:
+                selected = cls._catalog(catalog)
+                for alias in list(reg._sites):
+                    reg._forget_site(alias, reg._sites[alias][0])
+                reg.catalog = selected
+        return super().instance(**named_paths)
+
+    def search(self, text=""):
+        """Search imported listings offline, independently of local discovery."""
+        if self.catalog is None:
+            raise ConfigurationError(
+                "Specify catalog= or set IBU_PARQUET_CATALOG"
+            )
+        return self.catalog.search(text)
+
+    def get_cache_path(self, name):
+        # A CLI refresh can change listings while a notebook stays open.
+        # Rebind automatic aliases only, preserving explicit client settings.
+        if self.catalog is not None and (
+            name not in self._caches
+            or (
+                name in self._automatic
+                and self._automatic[name]
+                != self.catalog.path.stat().st_mtime_ns
+            )
+        ):
+            if self.catalog._bind_alias(self, name):
+                self._automatic[name] = self.catalog.path.stat().st_mtime_ns
+            elif name in self._automatic:
+                self._forget_site(name, self._sites[name][0])
+        return super().get_cache_path(name)
+
+    def _forget_site(self, alias, identity):
+        if alias not in self._sites or self._sites[alias][0] != identity:
+            return
+        self._automatic.pop(alias, None)
+        del self._sites[alias]
+        del self._caches[alias]
+        self._remotes.pop(alias, None)
+        self._invalidate_alias(alias)
+
+    def _invalidate_alias(self, name):
+        for cache in (self._dpd_cache, self._npd_cache):
+            for key in list(cache):
+                if key[0] == name:
+                    del cache[key]
+                    self._non_dated_defaults.discard(key)
 
     def add_cache(
         self, name, path, *, get_client=None, filesystem=None, anonymous=False
@@ -1016,11 +1091,7 @@ class CacheRegistry(_LegacyCacheRegistry):
                 )
             ):
                 return
-        for cache in (self._dpd_cache, self._npd_cache):
-            for key in list(cache):
-                if key[0] == name:
-                    del cache[key]
-                    self._non_dated_defaults.discard(key)
+        self._invalidate_alias(name)
         # The inherited search and discovery order contains local roots only.
         if remote:
             self._remotes[name] = remote
@@ -1049,6 +1120,7 @@ class CacheRegistry(_LegacyCacheRegistry):
         self._add_cache(alias, location, **auth)
         if alias in self._cache_order:
             self._cache_order.remove(alias)
+        self._automatic.pop(alias, None)
         self._sites[alias] = (identity, kinds)
         for dtype, cache in (
             (DatasetType.DATED, self._dpd_cache),
@@ -1067,13 +1139,15 @@ class CacheRegistry(_LegacyCacheRegistry):
                 )
             cache_name, name = name.split(":", 1)
             if (
-                cache_name not in self._caches
-                or not cache_name
+                not cache_name
                 or ":" in name
+                or self.get_cache_path(cache_name) is None
             ):
                 raise ValidationError(
                     "Unknown cache alias or malformed reference"
                 )
+        elif cache_name is not None:
+            self.get_cache_path(cache_name)
         if cache_name in self._sites:
             kinds = self._sites[cache_name][1].get(name, ())
             if dataset_type is None:

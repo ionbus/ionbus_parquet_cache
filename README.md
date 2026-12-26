@@ -214,43 +214,60 @@ See [publish a site catalog](docs/design/local_reference.md#publish-a-site-catal
 
 ### Search site catalogs offline
 
-Use a separate local DuckDB file for the combined listings. Refresh each
-trusted site from a local catalog path, HTTP(S) URL or S3 URI. The example
-assumes a publisher with site ID `example` and cache ID `market`.
+Set `IBU_PARQUET_CATALOG` to the local DuckDB file that combines your
+sites. Keep `IBU_PARQUET_CACHE` for ordinary cache search paths. Import a
+trusted catalog by local path, HTTP(S) URL or S3 URI.
 
-```python
-from ionbus_parquet_cache import CacheRegistry, FederatedCatalog
-
-catalog = FederatedCatalog("my_sites.duckdb")
-catalog.refresh("https://example.org/catalog.duckdb")
-print(catalog.search("prices"))
-print(catalog.caches())
-print(catalog.status())
-
-registry = CacheRegistry()
-catalog.register(registry, "example", "market", alias="us")
-prices = registry.read_data("us:Daily_prices")
-registry.pull("us:Daily_prices", "/data/copy")
+```bash
+export IBU_PARQUET_CATALOG="$HOME/.ionbus/catalog.duckdb"
+federated-cache refresh https://example.org/catalog.duckdb
+federated-cache list
+federated-cache search prices
 ```
 
-Search matches names, descriptions and tags and keeps each site's results
-separate. Reopen `my_sites.duckdb` to search without a network connection.
-A failed refresh leaves previous listings available. Refresh the catalog
-when listings change. Daily updates use the dataset's own `latest`.
+Search matches names, descriptions and tags. Each result shows its
+alias, which defaults to `<site_id>_<cache_id>`. For a site called
+`example` with a cache called `market`, use the alias directly.
 
-Call `register` in each new registry and again after a listing change.
-Omit `alias=` to reuse the saved alias or default to `<site_id>_<cache_id>`.
-Imported caches require explicit aliases, including ones on local disks.
-A listed dataset opens directly by kind. If both kinds share a name,
-dated wins by default. Pass `dataset_type=DatasetType.NON_DATED` to select
-the other one after importing `DatasetType` from `ionbus_parquet_cache`.
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+registry = CacheRegistry.instance()
+print(registry.search("prices"))
+prices = registry.read_data("example_market:Daily_prices")
+registry.pull("example_market:Daily_prices", "/data/copy")
+```
+
+Registry initialization and catalog search work offline. Imported caches
+require an alias even when their files are local. If both dataset kinds
+have the same name, dated wins by default. Pass
+`dataset_type=DatasetType.NON_DATED` to select the other one after
+importing `DatasetType` from `ionbus_parquet_cache`.
+
+Use `federated-cache refresh --all` to refresh all previously imported
+sites. A failed refresh preserves that site's previous listings. Snapshot
+updates use the dataset's own `latest`, so daily reads and pulls do not
+require a catalog refresh.
+
+An explicit `CacheRegistry(catalog="my_sites.duckdb")` or
+`CacheRegistry.instance(catalog="my_sites.duckdb")` overrides the environment.
+The CLI equivalent is `federated-cache --catalog my_sites.duckdb list`.
+Without either setting the registry operates without federation.
+
+### Optional aliases and authentication
+
+Use `registry.catalog.register(registry, "example", "market", alias="us")`
+to save a shorter alias or resolve a collision between generated aliases.
+Then use `us:Daily_prices`. Explicitly configured cache paths take precedence
+over automatic catalog aliases.
 
 Relative roots resolve under the catalog directory. A changed root or
 an address outside that directory needs an explicit `root=` on registration.
-For hosted roots under the site directory, `refresh` can supply `get_client=`
-for HTTPS or `filesystem=` or `anonymous=True` for S3. These settings stay
-in memory. Pass them directly to `register` when reopening offline, using
-an explicit root, or accessing a private cache from a public listing.
+For hosted roots under the site directory, `registry.catalog.refresh(url, ...)`
+accepts `get_client=` for HTTPS and `filesystem=` or `anonymous=True` for S3.
+These settings stay in memory. Pass them directly to `register` when
+reopening offline, using an explicit root, or accessing a private cache
+from a public listing. Repeat manual registration after a listing change.
 
 ### Local search order
 
@@ -280,6 +297,7 @@ for its arguments.
 | Retire history | `cleanup-cache` | Previews unless given `--apply` |
 | Trim, undo a trim or roll back | `restore-cache` | Previews a new snapshot unless given `--apply` |
 | Rename | `rename-cache` | Previews unless given `--apply` |
+| Import and search site listings | `federated-cache` | Uses the local combined catalog |
 | Publish listings | `publish-catalog` | Builds a DuckDB file from site and listing YAML |
 
 ```bash

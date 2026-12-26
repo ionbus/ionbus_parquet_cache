@@ -30,6 +30,7 @@ dependencies = [
 ]
 
 [project.scripts]
+federated-cache = "ionbus_parquet_cache.federated_cli:main"
 publish-catalog = "ionbus_parquet_cache.publish_catalog:main"
 import-npd = "ionbus_parquet_cache.import_npd:import_npd_main"
 repair-cache = "ionbus_parquet_cache.local_repair:main"
