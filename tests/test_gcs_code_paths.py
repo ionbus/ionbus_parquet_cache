@@ -308,6 +308,7 @@ class TestCacheRegistryGCSMetadataLoading:
             mock_gcs_ls.return_value = [
                 "gs://bucket/cache/test.dataset/_meta_data/test.dataset_1H4DW01.pkl.gz",
                 "gs://bucket/cache/test.dataset/_meta_data/test.dataset_zzzzzz_trimmed.pkl.gz",
+                "gs://bucket/cache/test.dataset/_meta_data/test.dataset_1ZZZZZZ.tmp.pkl.gz",
             ]
             mock_gcs_open.return_value.__enter__.return_value = gzip_buffer
 

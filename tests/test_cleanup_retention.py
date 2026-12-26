@@ -104,3 +104,112 @@ def test_missing_shared_file_fails_read(cache: Path) -> None:
     next(cache.rglob("*_1AAAAAA.parquet")).rename(cache / "missing")
     with pytest.raises(SnapshotNotFoundError, match="1AAAAAB"):
         prices(cache).read_data()
+
+
+def test_leftover_metadata_ignored(cache: Path, tmp_path: Path) -> None:
+    from ionbus_parquet_cache.cache_registry import CacheRegistry
+    from ionbus_parquet_cache.update_datasets import (
+        _discover_datasets_from_disk,
+    )
+
+    meta = cache / "prices/_meta_data"
+    (meta / "prices_1ZZZZZZ.tmp.pkl.gz").touch()
+    (meta / ".prices.tmp-1ZZZZZZ.gz").touch()
+    assert prices(cache)._discover_current_suffix() == "1AAAAAB"
+    registry = CacheRegistry()
+    registry.add_cache("test", cache)
+    assert registry.get_latest_snapshot("prices", "test") == "1AAAAAB"
+    assert (
+        _discover_datasets_from_disk(cache)["prices"].current_suffix
+        == "1AAAAAB"
+    )
+    assert cleanup_cache_main([str(cache), "--keep-last", "1"]) == 0
+    script = next(cache.glob("_cleanup_*")).read_text()
+    assert "1ZZZZZZ" not in script and "1AAAAAB" not in script
+    dest = tmp_path / "dest"
+    assert sync_cache_main(["push", str(cache), str(dest)]) == 0
+    assert len(prices(dest).read_data()) == 3
+    assert not list(dest.rglob("*1ZZZZZZ*"))
+
+
+def test_staging_invisible_during_update(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ionbus_parquet_cache.dated_dataset import SnapshotMetadata
+
+    original = SnapshotMetadata.to_pickle
+    staged = []
+
+    def inspect_staging(metadata: SnapshotMetadata, path: Path) -> None:
+        original(metadata, path)
+        staged.append(path)
+        assert not path.name.endswith(".pkl.gz")
+        assert prices(cache)._discover_current_suffix() == "1AAAAAB"
+
+    monkeypatch.setattr(SnapshotMetadata, "to_pickle", inspect_staging)
+    dataset = prices(cache)
+
+    class ExtendedSource(DailySource):
+        def available_dates(self) -> tuple[dt.date, dt.date]:
+            return dt.date(2024, 1, 1), dt.date(2024, 1, 4)
+
+    day = dt.date(2024, 1, 4)
+    dataset.update(ExtendedSource(dataset), start_date=day, end_date=day)
+    assert len(staged) == 1 and not staged[0].exists()
+    assert prices(cache)._discover_current_suffix() == "1AAAAAC"
+    assert len(prices(cache).read_data()) == 4
+
+
+@pytest.mark.parametrize("mode", ["latest", "all", "missing"])
+def test_gcs_incremental_sync(
+    cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Use a filesystem stand-in with real metadata and Parquet bytes."""
+    import shutil
+
+    from ionbus_parquet_cache import gcs_utils
+
+    (cache / "prices/_meta_data/prices_1ZZZZZZ.tmp.pkl.gz").touch()
+    (cache / "prices/unrelated_1AAAAAB.parquet").touch()
+    root = "gs://bucket/cache"
+    blobs = {
+        f"{root}/{path.relative_to(cache).as_posix()}": path
+        for path in cache.rglob("*")
+        if path.is_file()
+    }
+    if mode == "missing":
+        del blobs[
+            next(url for url in blobs if url.endswith("_1AAAAAA.parquet"))
+        ]
+
+    downloads = []
+
+    def download(url: str, target: Path) -> None:
+        downloads.append(url)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(blobs[url], target)
+
+    monkeypatch.setattr(gcs_utils, "gcs_find", lambda _: list(blobs))
+    monkeypatch.setattr(
+        gcs_utils, "gcs_open", lambda url: blobs[url].open("rb")
+    )
+    monkeypatch.setattr(
+        gcs_utils, "gcs_size", lambda url: blobs[url].stat().st_size
+    )
+    monkeypatch.setattr(gcs_utils, "gcs_download", download)
+    dest = tmp_path / "dest"
+    args = ["pull", root, str(dest)]
+    if mode == "all":
+        args.append("--all-snapshots")
+    result = sync_cache_main(args)
+    if mode == "missing":
+        assert result != 0
+        assert not downloads
+        return
+    assert result == 0
+    assert len(downloads) == len(set(downloads))
+    assert len(list(dest.rglob("*.parquet"))) == 3
+    assert len(prices(dest).read_data()) == 3
+    assert len(list(dest.rglob("*.pkl.gz"))) == (2 if mode == "all" else 1)
+    if mode == "all":
+        assert len(prices(dest).read_data(snapshot="1AAAAAA")) == 2

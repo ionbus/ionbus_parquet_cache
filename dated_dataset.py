@@ -44,7 +44,7 @@ from ionbus_parquet_cache.partition import (
     date_partition_column_name,
 )
 from ionbus_parquet_cache.snapshot import (
-    extract_suffix_from_filename,
+    dpd_metadata_suffix,
     generate_snapshot_suffix,
     get_current_suffix,
     is_valid_suffix,
@@ -436,13 +436,9 @@ class DatedParquetDataset(ParquetDataset):
 
         suffixes = []
         for item in self.meta_dir.iterdir():  # type: ignore[union-attr]
-            # Skip trimmed snapshots (staged for deletion)
-            if "_trimmed" in item.name:
-                continue
-            if item.name.endswith(".pkl.gz"):
-                suffix = extract_suffix_from_filename(item.name)
-                if suffix:
-                    suffixes.append(suffix)
+            suffix = dpd_metadata_suffix(item.name, self.name)
+            if suffix:
+                suffixes.append(suffix)
 
         return get_current_suffix(suffixes)
 
@@ -453,12 +449,9 @@ class DatedParquetDataset(ParquetDataset):
         suffixes = []
         for blob_url in gcs_ls(str(self.meta_dir)):
             name = blob_url.rstrip("/").split("/")[-1]
-            if "_trimmed" in name:
-                continue
-            if name.endswith(".pkl.gz"):
-                suffix = extract_suffix_from_filename(name)
-                if suffix:
-                    suffixes.append(suffix)
+            suffix = dpd_metadata_suffix(name, self.name)
+            if suffix:
+                suffixes.append(suffix)
         return get_current_suffix(suffixes)
 
     def _load_metadata_for_snapshot(self, suffix: str) -> SnapshotMetadata:
@@ -975,7 +968,9 @@ class DatedParquetDataset(ParquetDataset):
 
         # Write metadata atomically (write to temp, then rename)
         meta_path = self.meta_dir / f"{self.name}_{new_suffix}.pkl.gz"
-        temp_path = self.meta_dir / f"{self.name}_{new_suffix}.tmp.pkl.gz"
+        # Keep .gz for pandas compression inference but stay outside even
+        # legacy readers' *.pkl.gz scans until the atomic rename.
+        temp_path = self.meta_dir / f".{self.name}.tmp-{new_suffix}.gz"
 
         try:
             metadata.to_pickle(temp_path)

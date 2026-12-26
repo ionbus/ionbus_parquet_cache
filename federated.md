@@ -1,6 +1,25 @@
 # Federated Parquet caches
 
-Working proposal for discussion. File names, schemas, and refresh policies are provisional.
+**IonBus Parquet Cache 2.0 will introduce federation and switch new
+snapshot metadata to Parquet.** This is the release plan. The site catalog
+format remains a separate decision.
+
+| Release | Snapshot metadata | Compatibility |
+| --- | --- | --- |
+| 1.x | Continue writing gzip pickle. Ship sync and discovery fixes independently. | Existing cache layout and clients continue to work. |
+| 2.0 | Write one Parquet manifest per new snapshot, with no companion pickle. | Read trusted historical 1.x snapshots. Federated reads use only portable data. |
+
+Upgrade readers, sync and cleanup tools before the first 2.0 write to a
+shared cache. A 1.x reader can silently select an older pickle after that
+point. Existing read-only 1.x caches need no conversion for trusted local
+use. Export legacy snapshots to the portable format before serving them
+through federation. The package release number and the manifest schema
+version are independent. The first manifest schema is version 1.0.
+
+The [metadata benchmark](docs/design/snapshot_benchmark.md) motivated this
+change after the second review of commit `becf543`. The review
+assumed a separate JSON manifest alongside a pickle. Here, “manifest” means
+the Parquet metadata file itself.
 
 **A site advertises what it hosts. Each cache independently decides what is current.**
 A user can search across downloaded catalogs while offline. Once the user selects
@@ -17,6 +36,9 @@ so they never overlap. The optional local update lock does not coordinate
 all these operations or protect remote destinations.
 
 ## Three independent update schedules
+
+The site directory and cache listings share one published catalog in the
+first version. Dataset snapshots have their own publication schedule.
 
 | Scope | Owner and contents | When to publish |
 | --- | --- | --- |
@@ -65,18 +87,41 @@ Each site publishes one downloadable catalog. The user configures the site
 URLs and combines the listings into one local database for offline search.
 No site needs to know which other sites the user follows.
 
-**Format open for discussion.** Parquet suits a flat export with one row
-per dataset and repeated site and cache fields. SQLite and DuckDB can each
-carry multiple tables in a single file, including caches with no datasets.
-The local search engine can be chosen independently of the exchange format.
-DuckDB is already available and can query Parquet directly.
+### Site catalog decision for review
+
+**Choose between DuckDB and Parquet for the one file each site publishes.**
+Both are already dependencies. Either can feed a local DuckDB search
+database. This decision is independent of the Parquet snapshot manifest.
+
+| Candidate | Fit for this catalog | Tradeoff |
+| --- | --- | --- |
+| DuckDB | Separate tables for sites, caches, datasets and columns. Empty caches have their own rows. | Choose a storage version supported by the oldest reader. Attach or import each site's tables. |
+| Parquet | One row per listed dataset, nested columns and tags, export details in the footer. Query multiple files together. | Empty caches and independent cache attributes need an explicit representation, for example a cache directory in the footer. |
+
+The key review question is whether the catalog must describe a site even
+when some caches have no listed datasets. Compare both layouts with the
+same sample site, including an empty cache, a wide dataset, and two sites
+using different catalog schema versions. The snapshot benchmark measures
+file inventories and cannot decide this question.
 
 The logical tables below describe the information to preserve regardless
 of how it travels.
 
+- `export_info(format_version, export_id, published_at)`
 - `sites(site_id, name, catalog_uri)`
 - `caches(site_id, cache_id, name, root_uri)`
-- `datasets(site_id, cache_id, kind, name, relative_path, description, expected_frequency, expected_coverage)`
+- `datasets(site_id, cache_id, kind, name, relative_path, description, tags, schema_summary, expected_frequency, expected_coverage)`
+
+The proposed `publish-catalog` command runs under the site operator's control.
+It combines the site definition with each cache's listing YAML. Key listings
+by dataset kind and name. The YAML selects visible datasets and stores optional
+description overrides, tags and expected delivery details. A dated dataset can
+supply its existing description. For non-dated datasets allow a description
+in YAML and leave it blank when absent. Publish only explicitly listed entries.
+
+Bind a site's identity to its locally configured URL. Reject changes of ID or
+a conflicting registration. Keep search connections short and read-only and
+test refreshing the local database while a notebook is open on Windows.
 
 Keep aliases and sync status in local tables so importing a site never
 overwrites user preferences. Republish the site file when any advertised
@@ -126,14 +171,19 @@ Never split on underscores. The local registry could hold this mapping.
 Suggest `<site_id>_<cache_id>` when importing a cache. Let the user choose a
 shorter alias such as `market`. If two pairs produce the same alias, require a
 distinct alias before registering the second. Never silently redirect an existing
-alias. A catalog refresh can update the root URI for the same pair.
+alias. On an approved root change, invalidate loaded objects for that cache.
+A move outside approved roots needs explicit local approval.
 
 - `Daily_prices` follows the existing cache search order. Importing a site
   never adds its caches to that order. A miss must make no network requests
-  to imported sites. The colon explicitly selects a federated cache.
+  to imported sites. Keep the alias map separate from the search order.
 - `market:Daily_prices` searches only the cache registered as `market`. An unknown
   alias or missing dataset must not fall back to another cache.
-- Both forms keep the registry's dated-first default and explicit type filter.
+- Accept `alias:name` for local and federated aliases in all registry methods
+  that take a dataset name. Reject combining it with `cache_name`.
+- Use the catalog's kind and relative path to open a site result directly.
+  If both kinds have the same name, keep the dated-first default and support
+  an explicit `dataset_type` on all reads. Never probe both remote paths.
 
 For shared configurations, store the site ID, cache ID, kind and dataset name
 so the reference works even when users choose different local aliases.
@@ -182,33 +232,182 @@ base-36 format in [snapshot.py](snapshot.py). No directory listing or
 catalog refresh is needed. If the ID matches the reader's loaded snapshot,
 the freshness check ends here.
 
-For a dated dataset the existing metadata path follows directly from the ID,
-for example `Daily_prices/_meta_data/Daily_prices_1H4DW01.pkl.gz`.
-For HTTP federation, use a predictable data-only manifest path for both
-dataset kinds, such as `_meta_data/Daily_prices_1H4DW01.json` relative to
-the dataset root. The manifest lists the files, schema and partition values.
-This matters for non-dated snapshots, which can be a single file or a
-directory containing many files. The ID alone cannot enumerate that directory.
+For either dataset kind, resolve the ID to
+`_meta_data/<name>_<ID>.parquet` under the dataset root. Read only the
+manifest for that ID, then open the selected data files. A non-dated
+directory snapshot lists each file so even a static server can serve it.
 
-### Backward compatibility
+## Snapshot metadata format
 
-**If `latest` is absent, use the existing snapshot discovery logic.** Existing
-local and GCS caches remain readable without migration, configuration changes
-or write access. Apply this rule per dataset on initial discovery and refresh.
-A single cache can contain datasets with and without `latest`.
+### One manifest per snapshot
 
-- For dated datasets, scan `_meta_data/` and select the greatest eligible
-  suffix, skipping trimmed snapshots as today.
-- For non-dated datasets, scan the dataset directory for snapshot files and
-  directories using the existing selection rules.
+Write a Zstd-compressed Parquet manifest on **every** new dated or non-dated
+publication, including local updates, imports, subsets and trims. This
+manifest replaces the snapshot pickle and standalone JSON proposal.
+Separate provenance sidecars have their own migration decision. The snapshot ID remains the
+same seven-character timestamp format. An upgraded cache can look like this.
 
-Reading an older cache never creates `latest`. The next publication writes it
-automatically. No opt-in or migration flag is required. For closed historical
-caches, provide an optional maintenance operation to scan each dataset and
-create missing pointers without publishing new snapshots. A check mode can
-also report stale pointers for repair. Production writers run current software.
-Keep staged files outside the paths matched by legacy discovery so a scan
-cannot select an unpublished snapshot.
+```text
+Daily_prices/
+    latest                                      # 1H4DW01
+    _meta_data/
+        Daily_prices_1H4DW00.pkl.gz             # trusted legacy history
+        Daily_prices_1H4DW01.parquet            # new manifest
+    Date=2024-01-02/prices_1H4DW00.parquet      # reused data
+    Date=2024-01-03/prices_1H4DW01.parquet
+non-dated/calendar/
+    latest                                      # 1H4DW02
+    _meta_data/calendar_1H4DW02.parquet
+    _data/1H4DW02/calendar.parquet
+```
+
+Treat `_meta_data/` as a reserved directory. A manifest must never enter a
+data scan, including recursive scans, subset creation and orphan detection.
+For new non-dated snapshots, use a reserved data subtree outside the legacy
+discovery pattern so an incomplete upload cannot look published.
+
+The [benchmark](docs/design/snapshot_benchmark.md) measured 10,000 file
+references at 824,208 bytes, 5.6 ms to write and 7.9 ms to read with Parquet.
+The current pickle measured 940,349 bytes, 40.8 ms and 9.9 ms. Tiny snapshots
+favored gzip. These are local synthetic measurements. The prototype also
+reconstructed equal Arrow tables after two real incremental updates.
+
+### Proposed version 1 encoding
+
+Each row describes one data file. Preserve row order and reject duplicate
+paths. Read the inventory as a single Parquet file without inferring Hive
+partitions from the manifest's own location.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `path` | UTF-8 string | Relative to the dataset root, with forward slashes. |
+| `partition_values` | Nullable struct | One typed field per partition key, in dataset order. Use a null column for unpartitioned data. |
+| `size_bytes` | int64 | Nonnegative length of the stored data file. |
+| `checksum` | UTF-8 string | Lowercase hex BLAKE2b-512 over the entire data file, matching the existing default. |
+
+For the dated example, the two rows have a `Date` partition of type
+`date32` with values 2024-01-02 and 2024-01-03. The calendar example has
+one row with null partitions and unknown date coverage. For partitioned
+non-dated imports, capture the types inferred at import time and verify the
+result matches a direct Hive read. Define the column types even for zero rows.
+
+Store raw paths, never full URLs. Reject absolute paths, drive prefixes,
+backslashes, empty segments, `.` and `..`. Encode each path segment once
+when constructing an HTTP URL, preserving separators. For example,
+`FutureRoot=ES/part 1.parquet` becomes `FutureRoot%3DES/part%201.parquet`.
+Check containment within the approved root. Verify size and checksum on
+full copies and explicit integrity checks. Range reads do not download
+entire objects for checksumming. A missing referenced file is an error.
+
+Store UTF-8 JSON under the Parquet footer key `snapshot`. The inventory's
+own Arrow schema describes the four columns above. Store the **dataset**
+schema separately in the JSON as Base64 of an Arrow IPC schema message.
+Preserve field and schema metadata, nullability, nested types, time zones,
+decimals and dictionaries. A reader must validate the version, kind, name
+and ID before using any paths. Reject unknown major versions clearly.
+
+Illustrative public headers for the examples above follow. The Base64
+strings are abbreviated. Coverage dates are ISO 8601 or null when unknown.
+
+```json
+{
+  "format_version": "1.0", "kind": "dated",
+  "name": "Daily_prices", "suffix": "1H4DW01",
+  "schema_ipc_base64": "...", "partition_columns": ["Date"],
+  "date_col": "Date", "date_partition": "day",
+  "cache_start_date": "2024-01-02", "cache_end_date": "2024-01-03"
+}
+```
+
+```json
+{
+  "format_version": "1.0", "kind": "non-dated",
+  "name": "calendar", "suffix": "1H4DW02",
+  "schema_ipc_base64": "...", "partition_columns": [],
+  "cache_start_date": null, "cache_end_date": null
+}
+```
+
+### Values that must survive a metadata round trip
+
+Trusted working copies need configuration for future updates, lineage,
+descriptions, notes, annotations and provenance references. Preserve
+partition summaries or derive them losslessly from typed rows.
+
+**Integer keys are a current requirement.** The [annotation test](tests/test_yaml_config.py)
+expects `{1: "active", 2: "stale"}` for bitmask definitions. JSON object
+keys turn both numbers into strings. That breaks integer lookup and can
+break append-only annotation checks on the next update. A proposed encoding
+uses typed key/value pairs for these maps. Preserve the distinction between
+`1` and `"1"`. Keep ordinary string-keyed dictionaries simple and make
+the encoding unambiguous for user keys that resemble type markers.
+
+Use ISO dates in declared date fields. Preserve date versus datetime versus
+plain string in free-form values where type matters. The [provenance test](tests/test_update_pipeline.py)
+expects `collected_at` to round-trip as a Python datetime. Handle Arrow types
+through the schema and typed partition columns independently of this policy.
+
+The benchmark used paths, decimals and bytes as compatibility probes. It
+did not establish a requirement for those types in the footer. Check actual
+writer configurations before migration. Report the field path and type of
+unsupported values before publishing. Never silently stringify or embed
+pickles in JSON.
+
+### Provenance is optional and separate
+
+Today a dated [source hook](data_source.py) returns a dictionary and a
+[non-dated import](non_dated_dataset.py) accepts one explicitly. An empty
+dictionary writes no sidecar. Values can be anything the current pickle
+protocol can serialize. The snapshot records only a relative path, size
+and checksum. Normal reads never need the payload. Load it explicitly with
+`read_provenance()`.
+
+[Local subsetting](local_subset.py) already records source and destination,
+snapshot IDs, coverage dates, filters, columns, instrument counts and hashes,
+specification details and a timestamp. Some fields are private local paths.
+
+**Proposed policy for review.** Keep trusted local Python sidecars available
+independently of the manifest migration. Offer an optional portable export
+of approved audit information, including source and snapshot IDs, batch IDs,
+dates, timestamps, filters, parameters, input checksums and code revisions
+or reviewed source links. Use nested lists and maps with documented scalar
+types. For large tables or other artifacts, publish a separate file and
+reference its path, size, format and checksum. State the sidecar format in
+the reference. Omit private sidecars from public manifests. If an explicitly
+requested export cannot represent a value, report it to the publisher.
+Site readers never unpickle provenance or execute supplied code.
+
+### Backward compatibility and discovery
+
+**If `latest` is absent, scan where listing is available.** Use one resolver
+for initial lookup, refresh, repair, sync and cleanup. Explicit IDs skip
+discovery. Apply the rules per dataset.
+
+- In a trusted dated cache, take the greatest ID across exact matches for
+  `<name>_<ID>.pkl.gz` and `<name>_<ID>.parquet` in `_meta_data/`. A
+  pickle-first scan would strand the example above at `1H4DW00`.
+- In a trusted non-dated cache, combine new manifest IDs with legacy snapshot
+  file and directory IDs at the dataset root. Old optional info sidecars
+  alone never define a snapshot.
+- In a site-registered cache, consider only Parquet manifests, for both kinds
+  and every transport. Never unpickle site content. Exclude temporary,
+  trimmed and staged entries everywhere, including old `.tmp.pkl.gz` files.
+- For an ID with both formats, prefer the validated Parquet manifest. Only
+  a confirmed absence permits legacy lookup in a trusted cache. Never hide
+  corruption by switching formats. Conversion must compare the reconstructed
+  snapshot with its source and stop on disagreement.
+
+No mandatory conversion or opt-in. Reading a historical cache writes nothing.
+The next publication creates `latest`. An optional maintenance command can
+check or rebuild pointers without converting metadata. A separate trusted
+conversion mode can export the current snapshot by default or all retained
+snapshots on request, preserving IDs and data. Validate before publishing,
+leave originals intact and publish only converted versions to sites.
+
+**Upgrade readers and maintenance commands before switching writers.**
+Old dated readers may silently return the last pickle in a mixed cache.
+An old sync or cleanup command can also misclassify the new files. The
+compatibility guarantee is that upgraded software reads historical caches.
 
 ### Recovering from a corrupt `latest`
 
@@ -217,8 +416,9 @@ empty or malformed pointer, or a pointer to a missing snapshot, with a hint
 to retry using the proposed `ignore_latest=True` option.
 
 For that open or refresh, bypass both `latest` and any previously cached
-default selection. Run the same discovery scan used for older caches and
-read the greatest eligible suffix. This also works when the file contains
+default selection. Do not cache the recovery result as the normal object.
+Run the same discovery scan used for older caches and read the greatest
+eligible suffix. This also works when the file contains
 a valid but incorrect ID. Leave `latest` untouched. Subsequent ordinary
 opens follow the default policy. An explicitly requested snapshot ID always
 bypasses both discovery methods.
@@ -226,7 +426,9 @@ bypasses both discovery methods.
 Scanning requires directory listing access. If unavailable, as on a static
 HTTP server without an index, report that limitation and allow the caller
 to supply a known snapshot ID. Surface permission and transport errors
-instead of treating them as missing files.
+instead of treating them as missing files. On S3 without list permission,
+a 403 can mean either a missing object or denied access. Report both
+possibilities and do not scan on a 403.
 
 ### When should a write change `latest`?
 
@@ -240,24 +442,26 @@ read must agree. Keep unpublished versions outside discovery paths.
 | Sync | Use the greatest eligible ID at the destination. Never skip a changed pointer based on byte length. |
 | Copy an older snapshot or restore identical files | Leave the pointer alone if the greatest ID is unchanged. |
 | Roll back published data | Publish the old contents under a new, greater ID. |
-| Undo a trim | Restore the prior eligible set and its greatest ID. |
+| Undo a trim | The undo script restores the prior eligible set and its greatest ID. |
+| Rename or sync with `--rename` | Keep the ID. Rewrite manifest names, embedded dataset names and affected paths. Republish the listing. |
 
 ### Publication and reads
 
-1. The responsible writer stages files outside discovery paths. Write all
-   referenced data first, including files reused from earlier versions, then
-   the immutable public manifest when applicable.
-2. For a dated cache using legacy metadata, publish the gzip pickle under its
-   final name only when complete. For a non-dated cache, expose the completed
-   snapshot file or directory. On a manifest-only site, publish the completed
-   manifest before updating the pointer.
-3. Replace `latest` last. If interrupted after a version becomes discoverable
-   but before the pointer changes, the writer must reconcile it with discovery
-   on recovery. Readers without listing access rely on the publisher to repair it.
-4. Pin the selected ID for the read. Fetch `latest` on an explicit refresh.
-   A reader requesting a particular ID can open that snapshot directly.
-5. Cleanup protects all files referenced by retained versions. Allow time for
-   readers of replaced versions to finish before removing their files.
+1. Stage outside discovery paths. Ensure every referenced data file exists
+   at the destination, including files reused from older IDs. Parallelize
+   within this step. A failed copy must prevent publication.
+2. Publish the complete Parquet manifest at its final path. Its appearance
+   makes the ID discoverable by scans. Use an atomic local rename or a
+   completed object upload. Never identify data dependencies by suffix.
+3. Replace `latest` last. A crash between steps 2 and 3 can leave a stale
+   pointer. On recovery the writer compares against discovery and repairs
+   it. Readers without listing access rely on the publisher for repair.
+4. Keep loaded registry objects pinned until explicit refresh. Compare IDs
+   for inequality on update checks so undoing a trim is visible.
+5. Cleanup and sync with `--delete` must protect retained manifests, referenced
+   files and the pointer. Trim and undo must handle both metadata formats.
+   For copies of legacy snapshots, preserve their original metadata unless
+   explicitly converting them.
 
 ## HTTP(S) first, S3 next
 
@@ -273,17 +477,13 @@ Prefer HTTPS. Plain HTTP requires a trusted network or separate integrity checks
 
 ### Snapshot metadata and source code
 
-Preserve the gzip pickle per snapshot for trusted Python workflows. A
-site-registered dataset uses a versioned, language-independent manifest
-over every transport, including GCS. Never unpickle data from a site.
-[Python's pickle documentation](https://docs.python.org/3/library/pickle.html)
-explains the risk of executing code during deserialization.
-
-Generate the manifest from the same snapshot as the pickle. Include dataset
-name and kind, ID, coverage where applicable, schema, typed partitions and
-relative file paths with sizes and checksums. Validate paths under the
-dataset root. A trusted publisher can export existing snapshots without
-rerunning the source.
+Trusted writers can retain update settings in a private working cache.
+A site publisher builds a separate distribution copy using an allowlist
+for public footer fields, schema metadata and provenance. Omit credentials,
+private source arguments, lock paths and machine-specific locations. Never
+serve the private cache directly. Do not load Python classes or execute
+source described by a downloaded manifest. [Unpickling untrusted data can
+execute code](https://docs.python.org/3/library/pickle.html).
 
 Keep the transformation logic inspectable. Allow the publisher to include
 a versioned source link or reviewed source text as provenance. Treat it as
@@ -399,15 +599,39 @@ successful authenticated range read. Test a
 public catalog pointing to a private cache. Check that redirects and catalog
 entries pointing elsewhere cannot receive the original endpoint's credentials.
 
-## Questions to settle
+## Implementation order and remaining decisions
 
-1. How large and how frequently updated would a site catalog need to be
-   before separate per-cache downloads would save meaningful bandwidth?
-2. Should a new open always revalidate, or should existing registry objects
-   stay pinned until explicitly refreshed?
-3. How long should old snapshots remain readable after publication?
+The 1.x fixes address the two bugs in the second review of commit
+`becf543`. [GCS source selection](sync_cache.py) follows the selected
+metadata's file inventory. [Dated metadata staging](dated_dataset.py)
+avoids published filenames, and discovery ignores old `.tmp.pkl.gz` files.
+
+Start 2.0 by centralizing snapshot selection and publication.
+Then add mixed-format readers, conversion and validation before enabling
+Parquet writes and `latest`. Exercise local and GCS workflows first. Add
+a shared storage interface, direct read-only HTTPS and S3 access, then
+catalog import and offline search. Reject unsupported URL schemes.
+
+Remaining decisions include DuckDB versus Parquet for the site catalog,
+the typed map encoding, the portable provenance policy and whether the first
+remote release includes `sync-cache pull`. Start with one catalog per site.
+Let the owner set retention. For an in-flight reader grace period, measure
+from replacement time so an infrequently updated dataset stays readable.
 
 ## First verification
+
+- Sync two real incremental updates from GCS and compare rows. Verify a
+  same-length pointer update is copied and `--delete` preserves dependencies.
+- Leave old and new temporary files behind. Check discovery, sync and cleanup.
+- Test both dataset kinds with legacy-only, mixed and Parquet-only history.
+  Include ID conflicts, conversion checks, corrupt manifests, unknown versions,
+  `ignore_latest=True` and explicit IDs. Confirm manifests never become data.
+- Interrupt each publication step, repair a stale pointer and compare with
+  the scan. Test trim, undo, rename and sync with rename.
+- Check that public exports omit private settings and no site read unpickles
+  anything. Verify an unqualified miss does not contact imported sites.
+- Check that S3 without list permission supports a valid pointer and reports
+  the ambiguity of a 403 for a missing pointer.
 
 Open and refresh existing dated and non-dated datasets without `latest` on
 local storage and GCS. Verify the selected IDs match the old reader, including

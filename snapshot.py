@@ -116,6 +116,15 @@ def extract_suffix_from_filename(filename: str) -> str | None:
     return None
 
 
+def dpd_metadata_suffix(filename: str, dataset_name: str) -> str | None:
+    """Match only a published DPD metadata file, never staging or trim files."""
+    prefix = f"{dataset_name}_"
+    if not filename.startswith(prefix) or not filename.endswith(".pkl.gz"):
+        return None
+    suffix = filename[len(prefix) : -len(".pkl.gz")]
+    return suffix if SUFFIX_PATTERN.fullmatch(suffix) else None
+
+
 def get_current_suffix(suffixes: list[str]) -> str | None:
     """
     Get the current (most recent) snapshot suffix from a list.

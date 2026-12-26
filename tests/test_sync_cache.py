@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import gzip
+import io
+import pickle
 import time
 from pathlib import Path
 
@@ -14,6 +17,7 @@ import pytest
 from ionbus_parquet_cache.dated_dataset import (
     DatedParquetDataset,
     FileMetadata,
+    SnapshotMetadata,
 )
 from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
 from ionbus_parquet_cache.snapshot_history import SnapshotProvenanceRef
@@ -759,6 +763,32 @@ class TestSyncPull:
 
 class TestGcsBlobSelection:
     """Tests for GCS-source snapshot selection."""
+
+    @pytest.fixture(autouse=True)
+    def metadata_blobs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Only the two DPD metadata files should be opened for planning."""
+
+        def open_metadata(url: str) -> io.BytesIO:
+            suffix = (
+                Path(url).name.removeprefix("dpd_").removesuffix(".pkl.gz")
+            )
+            assert suffix in {"1AAAAAA", "1BBBBB0"}
+            metadata = SnapshotMetadata(
+                name="dpd",
+                suffix=suffix,
+                files=[
+                    FileMetadata(
+                        f"month=M2024-01/data_{suffix}.parquet", {}, "abc", 1
+                    )
+                ],
+                schema=pa.schema([]),
+                yaml_config={},
+            )
+            return io.BytesIO(gzip.compress(pickle.dumps(metadata)))
+
+        monkeypatch.setattr(
+            "ionbus_parquet_cache.gcs_utils.gcs_open", open_metadata
+        )
 
     def test_defaults_to_current_snapshots(self) -> None:
         """GCS source sync should select only current DPD and NPD snapshots."""

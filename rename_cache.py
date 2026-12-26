@@ -23,6 +23,8 @@ from pathlib import Path
 
 from ionbus_utils.logging_utils import logger
 
+from ionbus_parquet_cache.snapshot import dpd_metadata_suffix
+
 
 def rename_cache(
     cache_dir: Path,
@@ -71,9 +73,7 @@ def rename_cache(
     pkl_files = [
         p
         for p in meta_dir.iterdir()
-        if p.suffix == ".gz"
-        and p.name.endswith(".pkl.gz")
-        and "_trimmed" not in p.name
+        if dpd_metadata_suffix(p.name, old_name)
     ]
     if not pkl_files:
         raise FileNotFoundError(

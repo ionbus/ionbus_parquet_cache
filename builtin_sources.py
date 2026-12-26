@@ -29,6 +29,7 @@ from ionbus_parquet_cache.partition import (
     PartitionSpec,
     date_partition_column_name,
 )
+from ionbus_parquet_cache.snapshot import dpd_metadata_suffix
 
 
 class HiveParquetSource(DataSource):
@@ -524,7 +525,7 @@ class DPDSource(DataSource):
             meta_files = sorted(
                 f
                 for f in meta_dir.glob("*.pkl.gz")
-                if "_trimmed" not in f.name
+                if dpd_metadata_suffix(f.name, self.dpd_name)
             )
             if meta_files:
                 metadata = SnapshotMetadata.from_pickle(meta_files[-1])

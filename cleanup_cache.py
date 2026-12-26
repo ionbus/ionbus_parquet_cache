@@ -23,6 +23,7 @@ from ionbus_parquet_cache.dated_dataset import (
     dpd_from_metadata_config,
 )
 from ionbus_parquet_cache.snapshot import (
+    dpd_metadata_suffix,
     extract_suffix_from_filename,
     generate_snapshot_suffix,
     parse_snapshot_suffix,
@@ -385,7 +386,7 @@ def _run_trim(
                 [
                     f
                     for f in meta_dir.glob("*.pkl.gz")
-                    if "_trimmed" not in f.name
+                    if dpd_metadata_suffix(f.name, name)
                 ],
                 reverse=True,
             )
@@ -492,7 +493,7 @@ def _run_trim(
 
         # Rename old metadata files with _trimmed suffix
         for meta_file in meta_dir.glob("*.pkl.gz"):
-            if "_trimmed" in meta_file.name:
+            if not dpd_metadata_suffix(meta_file.name, name):
                 continue
             if meta_file.name == new_meta_path.name:
                 continue
@@ -649,7 +650,7 @@ def _discover_dpd_snapshots(
 
         snapshots = []
         for meta_file in meta_dir.glob("*.pkl.gz"):
-            suffix = extract_suffix_from_filename(meta_file.name)
+            suffix = dpd_metadata_suffix(meta_file.name, name)
             if not suffix:
                 continue
 

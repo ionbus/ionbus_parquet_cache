@@ -1600,6 +1600,12 @@ Output includes a generated script path. Review the script, then run it to delet
 
 ### sync-cache
 
+Use trusted source caches only. Planning a sync, including a dry run, reads
+the selected dated snapshots' pickle metadata from local storage or GCS.
+It uses the recorded file lists to include unchanged partitions written by
+earlier snapshots. A GCS source missing a referenced file fails before the
+transfer starts.
+
 Copy data between cache locations. Supports local paths and GCS (`gs://`).
 S3 support will be implemented in a future release.
 

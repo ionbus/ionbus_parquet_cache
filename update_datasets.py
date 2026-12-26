@@ -27,6 +27,7 @@ from ionbus_parquet_cache.exceptions import (
     ConfigurationError,
     DataSourceError,
 )
+from ionbus_parquet_cache.snapshot import dpd_metadata_suffix
 
 
 def update_cache_main(args: list[str] | None = None) -> int:
@@ -273,7 +274,7 @@ def _discover_datasets_from_disk(
             [
                 f
                 for f in meta_dir.glob("*.pkl.gz")
-                if "_trimmed" not in f.name
+                if dpd_metadata_suffix(f.name, item.name)
             ],
             reverse=True,
         )

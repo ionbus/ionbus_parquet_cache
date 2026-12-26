@@ -22,7 +22,10 @@ from ionbus_parquet_cache.dated_dataset import (
 )
 from ionbus_parquet_cache.exceptions import SnapshotNotFoundError
 from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
-from ionbus_parquet_cache.snapshot import extract_suffix_from_filename
+from ionbus_parquet_cache.snapshot import (
+    dpd_metadata_suffix,
+    extract_suffix_from_filename,
+)
 
 
 class DatasetType(Enum):
@@ -267,12 +270,9 @@ class CacheRegistry:
             suffixes_gcs = []
             for blob_url in gcs_ls(meta_prefix):
                 blob_name = blob_url.rstrip("/").split("/")[-1]
-                if "_trimmed" in blob_name:
-                    continue
-                if blob_name.endswith(".pkl.gz"):
-                    suffix = extract_suffix_from_filename(blob_name)
-                    if suffix:
-                        suffixes_gcs.append((suffix, blob_url))
+                suffix = dpd_metadata_suffix(blob_name, name)
+                if suffix:
+                    suffixes_gcs.append((suffix, blob_url))
             if not suffixes_gcs:
                 return None
             current_suffix, meta_url = max(suffixes_gcs, key=lambda x: x[0])
@@ -284,12 +284,9 @@ class CacheRegistry:
 
             suffixes_local = []
             for item in meta_dir.iterdir():
-                if "_trimmed" in item.name:
-                    continue
-                if item.name.endswith(".pkl.gz"):
-                    suffix = extract_suffix_from_filename(item.name)
-                    if suffix:
-                        suffixes_local.append((suffix, item))
+                suffix = dpd_metadata_suffix(item.name, name)
+                if suffix:
+                    suffixes_local.append((suffix, item))
 
             if not suffixes_local:
                 return None

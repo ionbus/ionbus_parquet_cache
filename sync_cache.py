@@ -15,7 +15,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from ionbus_utils.file_utils import format_size, get_file_hash
@@ -26,8 +26,12 @@ from ionbus_parquet_cache.cleanup_cache import (
     _discover_dpd_snapshots,
     _discover_npd_snapshots,
 )
+from ionbus_parquet_cache.dated_dataset import SnapshotMetadata
 from ionbus_parquet_cache.exceptions import ConfigurationError, SyncError
-from ionbus_parquet_cache.snapshot import extract_suffix_from_filename
+from ionbus_parquet_cache.snapshot import (
+    dpd_metadata_suffix,
+    extract_suffix_from_filename,
+)
 from ionbus_parquet_cache.sync_function_runner import (
     SyncFunctionConfig,
     SyncFunctionTarget,
@@ -463,7 +467,7 @@ def _gcs_rel_snapshot_info(rel_path: str) -> tuple[str, bool, str] | None:
     """
     Return (dataset_name, is_npd, suffix) for a GCS cache blob relpath.
 
-    DPD suffixes are encoded in metadata/data filenames. NPD directory
+    Only published metadata and provenance identify DPD candidates. NPD directory
     snapshots encode the suffix in the snapshot directory name, while nested
     files usually have ordinary names like ``data.parquet``.
     """
@@ -484,26 +488,21 @@ def _gcs_rel_snapshot_info(rel_path: str) -> tuple[str, bool, str] | None:
             return None
         return parts[1], True, suffix
 
-    suffix = extract_suffix_from_filename(parts[-1])
+    if len(parts) != 3:
+        return None
+    if parts[1] == "_meta_data":
+        suffix = dpd_metadata_suffix(parts[2], parts[0])
+    elif parts[1] == "_provenance":
+        suffix = extract_suffix_from_filename(parts[2])
+        if suffix and not _is_expected_gcs_dpd_provenance_rel(
+            rel_path, parts[0], suffix
+        ):
+            return None
+    else:
+        return None
     if suffix is None:
         return None
     return parts[0], False, suffix
-
-
-def _is_gcs_dpd_metadata_rel(rel_path: str) -> bool:
-    """Return True when rel_path is a DPD metadata pickle."""
-    parts = _rel_parts(rel_path)
-    return (
-        len(parts) >= 3
-        and parts[1] == "_meta_data"
-        and parts[-1].endswith(".pkl.gz")
-    )
-
-
-def _is_gcs_dpd_provenance_rel(rel_path: str) -> bool:
-    """Return True when rel_path is under a DPD provenance directory."""
-    parts = _rel_parts(rel_path)
-    return len(parts) >= 3 and parts[1] == "_provenance"
 
 
 def _is_expected_gcs_dpd_provenance_rel(
@@ -581,13 +580,19 @@ def _collect_gcs_sync_blobs(
     rename_map: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """Collect GCS blobs selected for sync as (blob_url, relative_path)."""
-    source_prefix = source.rstrip("/")
+    from ionbus_parquet_cache.gcs_utils import gcs_open
+
+    source_prefix = source.rstrip("/") + "/"
     available: dict[tuple[bool, str], set[str]] = {}
     candidates: list[tuple[str, str, str, bool, str]] = []
     rename_map = rename_map or {}
 
-    for blob_url in blob_urls:
-        rel = blob_url[len(source_prefix) :].lstrip("/")
+    blobs = {
+        url[len(source_prefix) :]: url
+        for url in blob_urls
+        if url.startswith(source_prefix)
+    }
+    for rel, blob_url in blobs.items():
         info = _gcs_rel_snapshot_info(rel)
         if info is None:
             continue
@@ -600,12 +605,6 @@ def _collect_gcs_sync_blobs(
         if dpd_only and is_npd:
             continue
         if npd_only and not is_npd:
-            continue
-        if (
-            not is_npd
-            and _is_gcs_dpd_provenance_rel(rel)
-            and not _is_expected_gcs_dpd_provenance_rel(rel, name, suffix)
-        ):
             continue
         is_npd_sidecar = is_npd and _is_gcs_npd_sidecar_rel(rel)
         if is_npd_sidecar and not _is_expected_gcs_npd_sidecar_rel(
@@ -620,7 +619,9 @@ def _collect_gcs_sync_blobs(
         # DPD snapshots are defined by metadata files. NPD snapshots are
         # self-describing, so data blobs under the snapshot contribute suffix.
         # Sidecars follow selected snapshots, but never define them.
-        if (is_npd and not is_npd_sidecar) or _is_gcs_dpd_metadata_rel(rel):
+        if not is_npd_sidecar and (
+            is_npd or rel.startswith(f"{name}/_meta_data/")
+        ):
             available.setdefault((is_npd, name), set()).add(suffix)
 
     selected = _select_snapshot_suffixes(
@@ -629,10 +630,32 @@ def _collect_gcs_sync_blobs(
         snapshot_suffixes=snapshot_suffixes,
     )
 
+    # DPD file suffixes identify the original write, not every snapshot
+    # that uses the file. Resolve only the selected metadata before copying.
+    paths: dict[str, None] = {}
+    for blob_url, rel, name, is_npd, suffix in candidates:
+        if suffix not in selected.get((is_npd, name), set()):
+            continue
+        if not is_npd and rel.startswith(f"{name}/_meta_data/"):
+            with gcs_open(blob_url) as stream:
+                metadata = SnapshotMetadata.from_pickle(stream)
+            for fm in metadata.files:
+                path = PureWindowsPath(fm.path)
+                if path.anchor or ".." in path.parts:
+                    raise SyncError(
+                        f"Invalid dataset path in {rel}: {fm.path}"
+                    )
+                data_rel = f"{name}/{path.as_posix()}"
+                if data_rel not in blobs:
+                    raise SyncError(
+                        f"{rel} references missing GCS file {data_rel}"
+                    )
+                paths[data_rel] = None
+        paths[rel] = None
+
     return [
-        (blob_url, _apply_rename(Path(rel), rename_map).as_posix())
-        for blob_url, rel, name, is_npd, suffix in candidates
-        if suffix in selected.get((is_npd, name), set())
+        (blobs[rel], _apply_rename(Path(rel), rename_map).as_posix())
+        for rel in paths
     ]
 
 
