@@ -24,16 +24,19 @@ import pyarrow.parquet as pq
 from ionbus_utils.date_utils import date_partition_value, to_date
 from ionbus_utils.logging_utils import logger
 
-from ionbus_parquet_cache import v2
 from ionbus_parquet_cache.bucketing import (
     INSTRUMENT_BUCKET_COL,
     instrument_bucket,
 )
-from ionbus_parquet_cache.cache_registry import CacheRegistry, DatasetType
+from ionbus_parquet_cache.cache_registry import (
+    DatasetType,
+    _LegacyCacheRegistry,
+)
 from ionbus_parquet_cache.dated_dataset import (
     DatedParquetDataset,
     FileMetadata,
     SnapshotMetadata,
+    _LegacyDatedParquetDataset,
     dpd_config_from_dataset,
     dpd_from_metadata_config,
 )
@@ -44,6 +47,7 @@ from ionbus_parquet_cache.exceptions import (
 )
 from ionbus_parquet_cache.gcs_utils import is_gcs_path
 from ionbus_parquet_cache.layout_guard import check_legacy_cache
+from ionbus_parquet_cache.local_snapshots import _local_root, _store
 from ionbus_parquet_cache.partition import (
     PartitionSpec,
     date_partition_column_name,
@@ -130,11 +134,11 @@ def local_subset(
     spec_file = Path(spec_path).expanduser()
     spec = load_subset_spec(spec_file)
     base_dir = spec_file.parent
-    use_v2 = issubclass(dataset_cls, v2.DatedParquetDataset)
+    use_v2 = issubclass(dataset_cls, DatedParquetDataset)
     if use_v2:
         for key in ("source_cache", "dest_cache"):
             if isinstance(spec[key], str):
-                v2._local_root(spec[key])
+                _local_root(spec[key])
     source_cache = resolve_cache_path(spec["source_cache"], base_dir)
     dest_cache = resolve_cache_path(spec["dest_cache"], base_dir)
 
@@ -308,7 +312,7 @@ def resolve_work_item(
         "source_snapshot",
         "latest",
     )
-    if issubclass(dataset_cls, v2.DatedParquetDataset):
+    if issubclass(dataset_cls, DatedParquetDataset):
         for name in (source_name, dest_name):
             if (
                 name.casefold() in {"yaml", "code", "non-dated"}
@@ -378,10 +382,10 @@ def open_source_dpd(
     source_name: str,
 ) -> DatedParquetDataset:
     """Open a source DPD from a local or remote cache."""
-    registry = CacheRegistry()
+    registry = _LegacyCacheRegistry()
     registry.add_cache("source", source_cache)
     dataset = registry.get_dataset(source_name, "source", DatasetType.DATED)
-    if not isinstance(dataset, DatedParquetDataset):
+    if not isinstance(dataset, _LegacyDatedParquetDataset):
         raise SnapshotNotFoundError(
             f"DPD dataset '{source_name}' not found in source cache",
             dataset_name=source_name,
@@ -426,7 +430,7 @@ def publish_subset_table(
         )
 
     suffix = generate_snapshot_suffix()
-    if isinstance(dest, v2.DatedParquetDataset):
+    if isinstance(dest, DatedParquetDataset):
         dest._before_write()
         current = dest.current_suffix
     else:
@@ -505,7 +509,7 @@ def publish_subset_table(
         return suffix
     except Exception:
         # A failed pointer switch leaves a complete, recoverable manifest.
-        if isinstance(dest, v2.DatedParquetDataset) and os.path.lexists(
+        if isinstance(dest, DatedParquetDataset) and os.path.lexists(
             dest._store._manifest_path(suffix)
         ):
             raise
@@ -549,7 +553,7 @@ def local_subset_main(
     parser = argparse.ArgumentParser(
         prog=(
             "subset-cache"
-            if issubclass(dataset_cls, v2.DatedParquetDataset)
+            if issubclass(dataset_cls, DatedParquetDataset)
             else "python -m ionbus_parquet_cache.local_subset"
         ),
         description=(
@@ -613,11 +617,6 @@ def local_subset_main(
 
     _log_results(results, parsed.verbose or parsed.dry_run)
     return 1 if any(result.status == "error" for result in results) else 0
-
-
-def v2_main() -> int:
-    """Installed subset-cache command."""
-    return local_subset_main(dataset_cls=v2.DatedParquetDataset)
 
 
 def main() -> None:
@@ -804,8 +803,8 @@ def _resolve_destination_dpd(
     source: DatedParquetDataset,
 ) -> DatedParquetDataset:
     """Return existing destination DPD or a new DPD with source layout."""
-    if isinstance(source, v2.DatedParquetDataset):
-        store = v2._store(dest_cache, dest_name, "dated")
+    if isinstance(source, DatedParquetDataset):
+        store = _store(dest_cache, dest_name, "dated")
         src = source._store.root.resolve()
         dst = store.root.resolve()
         if (
@@ -819,10 +818,10 @@ def _resolve_destination_dpd(
         if current is not None:
             return type(source).open(dest_cache, dest_name, snapshot=current)
         return _new_destination_dpd(dest_cache, dest_name, source)
-    registry = CacheRegistry()
+    registry = _LegacyCacheRegistry()
     registry.add_cache("dest", dest_cache)
     existing = registry.get_dataset(dest_name, "dest", DatasetType.DATED)
-    if isinstance(existing, DatedParquetDataset):
+    if isinstance(existing, _LegacyDatedParquetDataset):
         return existing
     return _new_destination_dpd(dest_cache, dest_name, source)
 
@@ -842,9 +841,11 @@ def _new_destination_dpd(
     config["instruments"] = None
     config["lock_dir"] = None
     config["use_update_lock"] = False
-    if isinstance(source, v2.DatedParquetDataset):
+    if isinstance(source, DatedParquetDataset):
         return type(source)._from_config(dest_cache, dest_name, config)
-    return dpd_from_metadata_config(dest_cache, dest_name, config)
+    return dpd_from_metadata_config(
+        dest_cache, dest_name, config, dataset_cls=_LegacyDatedParquetDataset
+    )
 
 
 def _validate_existing_destination_layout(
@@ -926,7 +927,7 @@ def _latest_local_subset_provenance(
     dest: DatedParquetDataset,
 ) -> dict[str, Any] | None:
     """Read current provenance when it belongs to local_subset."""
-    if isinstance(dest, v2.DatedParquetDataset):
+    if isinstance(dest, DatedParquetDataset):
         if dest.current_suffix is None:
             return None
         # A trim copies provenance but changes the materialized rows.
@@ -1215,7 +1216,7 @@ def _lineage_for_subset(
     base = work.source_snapshot
     first = dest.current_suffix or suffix
     source_id = None
-    if isinstance(dest, v2.DatedParquetDataset):
+    if isinstance(dest, DatedParquetDataset):
         base = dest.current_suffix
         source_id = work.source_snapshot
         if base:

@@ -4,11 +4,13 @@ import shutil
 
 import pytest
 
-from ionbus_parquet_cache import local_sync, v2
+import ionbus_parquet_cache as ipc
+from ionbus_parquet_cache import local_sync
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     build_reference_cache,
 )
 from ionbus_parquet_cache.exceptions import SyncError
+from ionbus_parquet_cache.local_snapshots import _store
 from ionbus_parquet_cache.local_sync import sync_local
 
 NAME = "Daily_prices"
@@ -33,10 +35,10 @@ def source(tmp_path):
 def test_pull_and_move_source(source, tmp_path):
     dest = tmp_path / "dest"
     sync_local(source, dest)
-    prices = v2.DatedParquetDataset.open(dest, NAME)
+    prices = ipc.DatedParquetDataset.open(dest, NAME)
     assert prices.read_data().Close.tolist() == [100, 101]
     assert prices.read_provenance()["source"] == "example"
-    assert v2.NonDatedParquetDataset.open(
+    assert ipc.NonDatedParquetDataset.open(
         dest, "calendar"
     ).read_data().Exchange.tolist() == ["Example"]
     assert (dest / "code/source.py").exists() and (
@@ -59,7 +61,7 @@ def test_push_all_snapshots(source, tmp_path):
     sync_local(source, replica, all_snapshots=True)
     sync_local(replica, dest, mode="push", all_snapshots=True)
     assert not list(dest.rglob("_upstream.json"))
-    assert v2.DatedParquetDataset.open(
+    assert ipc.DatedParquetDataset.open(
         dest, NAME, snapshot=FIRST
     ).read_data().Close.tolist() == [100]
 
@@ -67,7 +69,7 @@ def test_push_all_snapshots(source, tmp_path):
 def test_history_never_rolls_pointer_back(source, tmp_path):
     dest = tmp_path / "dest"
     sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
-    dataset = v2.DatedParquetDataset.open(dest, NAME)
+    dataset = ipc.DatedParquetDataset.open(dest, NAME)
     assert dataset.current_suffix == FIRST
     sync_local(source, dest, datasets=[NAME])
     assert dataset.refresh()
@@ -118,10 +120,10 @@ def test_interrupt_and_retry(source, tmp_path, monkeypatch):
         patch.setattr(shutil, "copyfile", interrupt)
         with pytest.raises(OSError, match="interrupted"):
             sync_local(source, dest, datasets=[NAME])
-    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == FIRST
+    assert ipc.DatedParquetDataset.open(dest, NAME).current_suffix == FIRST
     assert not list(dest.rglob("*.tmp"))
     sync_local(source, dest, datasets=[NAME])
-    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
+    assert ipc.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
 
 
 def test_corrupt_data_and_overlapping_roots(source, tmp_path):
@@ -200,7 +202,7 @@ def test_daily_sync_only_hashes_new_files(tmp_path, monkeypatch, mode):
         lambda: next(ids),
     )
     src, dest = tmp_path / "source", tmp_path / "dest"
-    prices = v2.DatedParquetDataset(
+    prices = ipc.DatedParquetDataset(
         cache_dir=src, name=NAME, date_partition="day"
     )
     prices.update(Daily(prices), end_date="2024-01-20")
@@ -221,7 +223,7 @@ def test_daily_sync_only_hashes_new_files(tmp_path, monkeypatch, mode):
     copies = {dest / path.relative_to(src) for path in existing}
     assert not (existing | copies).intersection(hashed)
     assert new in hashed
-    assert len(v2.DatedParquetDataset.open(dest, NAME).read_data()) == 21
+    assert len(ipc.DatedParquetDataset.open(dest, NAME).read_data()) == 21
     hashed.clear()
     assert sync_local(src, dest, mode=mode) == []
     assert hashed == []
@@ -248,8 +250,8 @@ def test_retry_after_interrupted_pointer_and_new_snapshot(
 
     source = tmp_path / "source"
     dest = tmp_path / "dest"
-    upstream = v2._store(source, NAME, "dated")
-    replica = v2._store(dest, NAME, "dated")
+    upstream = _store(source, NAME, "dated")
+    replica = _store(dest, NAME, "dated")
     if not first_pull:
         upstream.publish(daily(upstream, FIRST))
         sync_local(source, dest)
@@ -309,13 +311,14 @@ include_code: false
         ("non-dated/calendar", "non-dated/US_calendar"),
     ]:
         assert _files(source / old) == _files(dest / new)
-    prices = v2.DatedParquetDataset.open(dest, "US_prices")
+    prices = ipc.DatedParquetDataset.open(dest, "US_prices")
     assert prices.read_data(snapshot=FIRST).Close.tolist() == [100]
     assert prices.read_provenance()["source"] == "example"
-    calendar = v2.NonDatedParquetDataset.open(dest, "US_calendar")
+    calendar = ipc.NonDatedParquetDataset.open(dest, "US_calendar")
     before = _files(source)
     monkeypatch.setattr(
-        "ionbus_parquet_cache.v2.generate_snapshot_suffix", lambda: "1H4DW03"
+        "ionbus_parquet_cache.non_dated_dataset.generate_snapshot_suffix",
+        lambda: "1H4DW03",
     )
     calendar.import_snapshot(
         next((source / "non-dated").rglob("data.parquet"))
@@ -369,7 +372,7 @@ def test_shared_source_conflicts_atomic_preflight(source, tmp_path, mode):
     assert sync_local(source, dest, mode=mode, force=True) == preview
     assert (dest / "yaml/source.yaml").read_text() == "test: true"
     assert _files(source / "code") == _files(dest / "code")
-    assert v2.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
+    assert ipc.DatedParquetDataset.open(dest, NAME).current_suffix == LAST
 
 
 @pytest.mark.parametrize("incremental", [True, False])
@@ -422,7 +425,7 @@ def test_force_cannot_break_retained_history(source, tmp_path):
     dest = tmp_path / "dest"
     sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
     # Simulate a different upstream history reusing a retained path.
-    store = v2._store(source, NAME, "dated")
+    store = _store(source, NAME, "dated")
     store._manifest_path(FIRST).unlink()
     manifest = store.open()
     rows = manifest.inventory.to_pylist()
@@ -472,9 +475,9 @@ def test_delete_after_publication(source, tmp_path, mode, capsys):
     dest = tmp_path / "dest"
     mapping = {NAME: "renamed"}
     sync_local(source, dest, datasets=mapping, snapshots=[FIRST])
-    store = v2._store(source, NAME, "dated")
+    store = _store(source, NAME, "dated")
     store._manifest_path(FIRST).unlink()
-    target = v2._store(dest, "renamed", "dated")
+    target = _store(dest, "renamed", "dated")
     sidecar = target.root / f"_provenance/{FIRST}.json"
     assert sidecar.is_file()
     for folder in ("code", "yaml", "other_dataset"):
@@ -501,8 +504,8 @@ def test_delete_waits_for_grace_after_switch(source, tmp_path, capsys):
 
     dest = tmp_path / "dest"
     sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
-    target = v2._store(dest, NAME, "dated")
-    v2._store(source, NAME, "dated")._manifest_path(FIRST).unlink()
+    target = _store(dest, NAME, "dated")
+    _store(source, NAME, "dated")._manifest_path(FIRST).unlink()
     pointer = target.root / "latest"
     os.utime(pointer, (1, 1))
     options = dict(DELETE, grace_seconds=3600, datasets=[NAME])
@@ -521,9 +524,9 @@ def test_delete_preflights_all_history(source, tmp_path, broken):
     dest = tmp_path / "dest"
     sync_local(source, dest, datasets=[NAME], all_snapshots=True)
     if broken == "dest":
-        v2._store(source, NAME, "dated")._manifest_path(FIRST).unlink()
+        _store(source, NAME, "dated")._manifest_path(FIRST).unlink()
     root = source if broken == "source" else dest
-    v2._store(root, NAME, "dated")._manifest_path(FIRST).write_bytes(b"bad")
+    _store(root, NAME, "dated")._manifest_path(FIRST).write_bytes(b"bad")
     before = _files(dest)
     with pytest.raises(SyncError):
         sync_local(
@@ -535,7 +538,7 @@ def test_delete_preflights_all_history(source, tmp_path, broken):
 def test_delete_waits_for_all_writes(source, tmp_path, monkeypatch):
     dest = tmp_path / "dest"
     sync_local(source, dest, datasets=[NAME], all_snapshots=True)
-    v2._store(source, NAME, "dated")._manifest_path(FIRST).unlink()
+    _store(source, NAME, "dated")._manifest_path(FIRST).unlink()
     before = _files(dest)
 
     def fail(item):
@@ -571,8 +574,8 @@ def test_delete_unique_data_and_preserve_later_history(tmp_path):
 
     source = tmp_path / "source"
     dest = tmp_path / "dest"
-    upstream = v2._store(source, NAME, "dated")
-    replica = v2._store(dest, NAME, "dated")
+    upstream = _store(source, NAME, "dated")
+    replica = _store(dest, NAME, "dated")
     upstream.publish(daily(upstream, LAST))
     replica.publish(daily(replica, FIRST))
     expired = replica.root / next(replica.open().references())["path"]
@@ -591,7 +594,7 @@ def test_delete_unique_data_and_preserve_later_history(tmp_path):
 def test_delete_rejects_incomplete_listing(source, tmp_path):
     dest = tmp_path / "dest"
     sync_local(source, dest, **DELETE)
-    upstream = v2._store(source, NAME, "dated")
+    upstream = _store(source, NAME, "dated")
     manifest = upstream._manifest_path(FIRST)
     manifest.rename(manifest.with_name("legacy_" + manifest.name))
     before = _files(dest)

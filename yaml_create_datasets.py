@@ -18,9 +18,9 @@ from typing import Any
 
 from ionbus_utils.logging_utils import logger
 
-from ionbus_parquet_cache import v2
 from ionbus_parquet_cache.dated_dataset import (
     DatedParquetDataset,
+    _LegacyDatedParquetDataset,
     dpd_from_metadata_config,
 )
 from ionbus_parquet_cache.exceptions import (
@@ -30,6 +30,7 @@ from ionbus_parquet_cache.exceptions import (
     ValidationError,
 )
 from ionbus_parquet_cache.layout_guard import check_legacy_cache
+from ionbus_parquet_cache.local_snapshots import _local_root, _update_store
 from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
 from ionbus_parquet_cache.yaml_config import load_yaml_file
 
@@ -243,16 +244,14 @@ def _run_create_from_yaml(
     dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
 ) -> int:
     """Execute update using a YAML configuration file."""
-    use_v2 = issubclass(dataset_cls, v2.DatedParquetDataset)
+    use_v2 = issubclass(dataset_cls, DatedParquetDataset)
     # Read YAML to check for cache_dir
     with open(yaml_path) as f:
         raw_yaml = load_yaml_metadata(f)
 
     # Determine cache_dir: from YAML or default to parent of YAML file's dir
     if raw_yaml and "cache_dir" in raw_yaml:
-        cache_path = (v2._local_root if use_v2 else Path)(
-            raw_yaml["cache_dir"]
-        )
+        cache_path = (_local_root if use_v2 else Path)(raw_yaml["cache_dir"])
         if not cache_path.is_absolute():
             # Relative paths are relative to the YAML file's directory
             cache_path = yaml_path.parent / cache_path
@@ -298,7 +297,7 @@ def _run_create_from_yaml(
             stored_config = None
             if use_v2:
                 # A broken pointer is never evidence of a new dataset.
-                store = v2._update_store(cache_path, name)
+                store = _update_store(cache_path, name)
                 current = store.current_for_write()
                 if current is not None:
                     if preserve_config:
@@ -317,7 +316,10 @@ def _run_create_from_yaml(
                     stored_config = metadata.yaml_config
                     if preserve_config:
                         dpd = dpd_from_metadata_config(
-                            cache_path, name, stored_config
+                            cache_path,
+                            name,
+                            stored_config,
+                            dataset_cls=_LegacyDatedParquetDataset,
                         )
                     dpd._metadata = metadata
                     dpd.current_suffix = metadata.suffix
@@ -396,11 +398,6 @@ def _run_create_from_yaml(
         )
 
     return 1 if error_count > 0 else 0
-
-
-def v2_main() -> int:
-    """Installed command for local v2 caches."""
-    return create_cache_main(dataset_cls=v2.DatedParquetDataset)
 
 
 def main() -> None:

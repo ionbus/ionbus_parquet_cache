@@ -10,7 +10,9 @@ import pytest
 
 from ionbus_parquet_cache.data_cleaner import DataCleaner
 from ionbus_parquet_cache.data_source import DataSource
-from ionbus_parquet_cache.dated_dataset import DatedParquetDataset
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
+)
 from ionbus_parquet_cache.exceptions import ConfigurationError
 from ionbus_parquet_cache.yaml_config import (
     DatasetConfig,
@@ -1024,9 +1026,9 @@ class TestInstalledModuleDataSource:
         import pandas as pd
         import pyarrow as pa
 
+        from ionbus_parquet_cache.dated_dataset import FileMetadata
         from ionbus_parquet_cache.dated_dataset import (
-            DatedParquetDataset,
-            FileMetadata,
+            _LegacyDatedParquetDataset as DatedParquetDataset,
         )
 
         # Create a DPD and publish a snapshot with module:// metadata

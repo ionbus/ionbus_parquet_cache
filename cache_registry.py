@@ -18,10 +18,18 @@ import pandas as pd
 from ionbus_parquet_cache.dated_dataset import (
     DatedParquetDataset,
     SnapshotMetadata,
+    _LegacyDatedParquetDataset,
     dpd_from_metadata_config,
 )
-from ionbus_parquet_cache.exceptions import SnapshotNotFoundError
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.exceptions import (
+    SnapshotNotFoundError,
+    ValidationError,
+)
+from ionbus_parquet_cache.local_snapshots import _local_root, _store
+from ionbus_parquet_cache.non_dated_dataset import (
+    NonDatedParquetDataset,
+    _LegacyNonDatedParquetDataset,
+)
 from ionbus_parquet_cache.snapshot import (
     dpd_metadata_suffix,
     extract_suffix_from_filename,
@@ -35,7 +43,7 @@ class DatasetType(Enum):
     NON_DATED = "non_dated"
 
 
-class CacheRegistry:
+class _LegacyCacheRegistry:
     """
     Singleton registry for managing multiple cache locations.
 
@@ -298,7 +306,9 @@ class CacheRegistry:
         config = metadata.yaml_config
 
         # Create DPD with configuration from metadata
-        dpd = dpd_from_metadata_config(cache_path, name, config)
+        dpd = dpd_from_metadata_config(
+            cache_path, name, config, dataset_cls=_LegacyDatedParquetDataset
+        )
 
         # Set loaded state so is_update_available() and summary() work
         dpd.current_suffix = current_suffix
@@ -314,7 +324,9 @@ class CacheRegistry:
     ) -> DatedParquetDataset:
         """Return a DPD or raise SnapshotNotFoundError."""
         dataset = self.get_dataset(name, cache_name, DatasetType.DATED)
-        if dataset is None or not isinstance(dataset, DatedParquetDataset):
+        if dataset is None or not isinstance(
+            dataset, _LegacyDatedParquetDataset
+        ):
             raise SnapshotNotFoundError(
                 f"DPD dataset '{name}' not found in any cache",
                 dataset_name=name,
@@ -346,7 +358,7 @@ class CacheRegistry:
         if name not in npds:
             return None
 
-        npd = NonDatedParquetDataset(cache_dir=cache_path, name=name)
+        npd = _LegacyNonDatedParquetDataset(cache_dir=cache_path, name=name)
 
         # Set loaded state so is_update_available() and summary() work
         npd.current_suffix = npd._discover_current_suffix()
@@ -501,7 +513,7 @@ class CacheRegistry:
                 dataset_name=name,
             )
 
-        if isinstance(dataset, DatedParquetDataset):
+        if isinstance(dataset, _LegacyDatedParquetDataset):
             return dataset.read_data(
                 start_date=start_date,
                 end_date=end_date,
@@ -553,7 +565,7 @@ class CacheRegistry:
                 dataset_name=name,
             )
 
-        if isinstance(dataset, DatedParquetDataset):
+        if isinstance(dataset, _LegacyDatedParquetDataset):
             return dataset.read_data_pl(
                 start_date=start_date,
                 end_date=end_date,
@@ -602,7 +614,7 @@ class CacheRegistry:
                 dataset_name=name,
             )
 
-        if isinstance(dataset, DatedParquetDataset):
+        if isinstance(dataset, _LegacyDatedParquetDataset):
             return dataset.to_table(
                 start_date=start_date,
                 end_date=end_date,
@@ -895,3 +907,97 @@ class CacheRegistry:
                 any_refreshed = True
 
         return any_refreshed
+
+
+class CacheRegistry(_LegacyCacheRegistry):
+    """Local v2 lookup by name or cache alias, without pickle discovery."""
+
+    _instance = None
+
+    def add_cache(self, name, path):
+        path = _local_root(path)
+        if self._caches.get(name) != path:
+            for cache in (self._dpd_cache, self._npd_cache):
+                for key in list(cache):
+                    if key[0] == name:
+                        del cache[key]
+        super().add_cache(name, path)
+
+    def get_dataset(self, name, cache_name=None, dataset_type=None):
+        if ":" in name:
+            if cache_name is not None:
+                raise ValidationError(
+                    "Cannot combine alias:name and cache_name"
+                )
+            cache_name, name = name.split(":", 1)
+            if (
+                cache_name not in self._caches
+                or not cache_name
+                or ":" in name
+            ):
+                raise ValidationError(
+                    "Unknown cache alias or malformed reference"
+                )
+        return super().get_dataset(name, cache_name, dataset_type)
+
+    @staticmethod
+    def _require_root(cache_name, root):
+        message = f"Cache {cache_name!r} is unavailable at {root}"
+        try:
+            if not root.is_dir():
+                raise ValidationError(message)
+        except OSError as exc:
+            raise ValidationError(message) from exc
+
+    def _get_local(self, name, cache_name, kind, cache, cls):
+        root = self._caches[cache_name]
+        key = (cache_name, name)
+        if key in cache:
+            self._require_root(cache_name, root)
+            return cache[key]
+        store = _store(root, name, kind)
+        try:
+            store.root.stat()
+        except FileNotFoundError:
+            # Only a miss inside an available cache permits fallback.
+            self._require_root(cache_name, root)
+            return None
+        except OSError as exc:
+            raise ValidationError(
+                f"Cannot access cache {cache_name!r} at {store.root}"
+            ) from exc
+        cache[key] = cls.open(root, name)
+        return cache[key]
+
+    def _get_dpd(self, name, cache_name):
+        return self._get_local(
+            name, cache_name, "dated", self._dpd_cache, DatedParquetDataset
+        )
+
+    def _get_npd(self, name, cache_name):
+        return self._get_local(
+            name,
+            cache_name,
+            "non-dated",
+            self._npd_cache,
+            NonDatedParquetDataset,
+        )
+
+    @staticmethod
+    def discover_dpds(cache_path):
+        root = Path(cache_path)
+        if not root.is_dir():
+            return {}
+        return {
+            p.name: p
+            for p in root.iterdir()
+            if p.name != "non-dated"
+            and p.is_dir()
+            and ((p / "latest").exists() or (p / "_meta_data").is_dir())
+        }
+
+    def discover_npds(self, cache_path):
+        root = Path(cache_path) / "non-dated"
+        if not root.is_dir():
+            return {}
+        return {p.name: p for p in root.iterdir() if p.is_dir()}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 
 from ionbus_parquet_cache.exceptions import ParquetCacheError
-from ionbus_parquet_cache.v2 import _store
+from ionbus_parquet_cache.local_snapshots import _store
 
 
 def main() -> None:

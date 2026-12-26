@@ -8,8 +8,8 @@ from pathlib import Path
 
 from ionbus_parquet_cache.exceptions import ParquetCacheError, ValidationError
 from ionbus_parquet_cache.local_cleanup import plan_retention
+from ionbus_parquet_cache.local_snapshots import _store
 from ionbus_parquet_cache.snapshot_manifest import validate_dataset
-from ionbus_parquet_cache.v2 import _store
 
 
 def rename_dataset(

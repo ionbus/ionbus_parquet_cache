@@ -15,11 +15,15 @@ import pyarrow.parquet as pq
 import pytest
 
 from ionbus_parquet_cache.dated_dataset import (
-    DatedParquetDataset,
     FileMetadata,
     SnapshotMetadata,
 )
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
+)
+from ionbus_parquet_cache.non_dated_dataset import (
+    _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
+)
 from ionbus_parquet_cache.snapshot_history import SnapshotProvenanceRef
 from ionbus_parquet_cache.sync_cache import (
     _collect_gcs_sync_blobs,

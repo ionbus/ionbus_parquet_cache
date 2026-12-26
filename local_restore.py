@@ -13,13 +13,13 @@ from ionbus_parquet_cache.exceptions import ParquetCacheError, ValidationError
 from ionbus_parquet_cache.local_cleanup import checked_history
 from ionbus_parquet_cache.local_snapshots import (
     LocalSnapshots,
+    _store,
     check_snapshot_order,
 )
 from ionbus_parquet_cache.partition import date_partition_column_name
 from ionbus_parquet_cache.snapshot import generate_snapshot_suffix
 from ionbus_parquet_cache.snapshot_history import SnapshotLineage
 from ionbus_parquet_cache.snapshot_manifest import Manifest
-from ionbus_parquet_cache.v2 import _store
 
 
 def _trim(

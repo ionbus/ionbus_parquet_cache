@@ -19,6 +19,7 @@ import pyarrow.dataset as pds
 from ionbus_parquet_cache.data_source import DataSource
 from ionbus_parquet_cache.dated_dataset import (
     DatedParquetDataset,
+    _LegacyDatedParquetDataset,
     dpd_from_metadata_config,
 )
 from ionbus_parquet_cache.exceptions import (
@@ -481,18 +482,17 @@ class DPDSource(DataSource):
         if self._source_dpd is not None:
             return self._source_dpd
 
-        from ionbus_parquet_cache import v2
-
-        use_v2 = isinstance(self.dataset, v2.DatedParquetDataset)
+        use_v2 = isinstance(self.dataset, DatedParquetDataset)
         # If cache name provided, use CacheRegistry
         if self.dpd_cache_name:
             from ionbus_parquet_cache.cache_registry import (
                 CacheRegistry,
                 DatasetType,
+                _LegacyCacheRegistry,
             )
 
             registry = (
-                v2.CacheRegistry if use_v2 else CacheRegistry
+                CacheRegistry if use_v2 else _LegacyCacheRegistry
             ).instance()
             dpd = registry.get_dataset(
                 self.dpd_name,
@@ -509,7 +509,7 @@ class DPDSource(DataSource):
             return self._source_dpd
 
         if use_v2:
-            self._source_dpd = v2.DatedParquetDataset.open(
+            self._source_dpd = DatedParquetDataset.open(
                 self.dpd_cache_path, self.dpd_name
             )
             return self._source_dpd
@@ -519,7 +519,9 @@ class DPDSource(DataSource):
             from ionbus_parquet_cache.yaml_config import get_dataset_config
 
             config = get_dataset_config(self.dpd_cache_path, self.dpd_name)
-            self._source_dpd = config.to_dpd()
+            self._source_dpd = config.to_dpd(
+                dataset_cls=_LegacyDatedParquetDataset
+            )
             return self._source_dpd
         except Exception:
             pass
@@ -545,13 +547,14 @@ class DPDSource(DataSource):
                     self.dpd_cache_path,
                     self.dpd_name,
                     config,
+                    dataset_cls=_LegacyDatedParquetDataset,
                 )
                 self._source_dpd.current_suffix = metadata.suffix
                 self._source_dpd._metadata = metadata
                 return self._source_dpd
 
         # Last resort: use target config (may be wrong but better than nothing)
-        self._source_dpd = DatedParquetDataset(
+        self._source_dpd = _LegacyDatedParquetDataset(
             cache_dir=self.dpd_cache_path,
             name=self.dpd_name,
             date_col=self.dataset.date_col,

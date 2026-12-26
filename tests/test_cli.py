@@ -16,12 +16,16 @@ from ionbus_parquet_cache.cleanup_cache import (
     _generate_trim_undo_script,
     cleanup_cache_main,
 )
-from ionbus_parquet_cache.import_npd import import_npd_main
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.non_dated_dataset import (
+    _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
+)
 from ionbus_parquet_cache.snapshot import SUFFIX_PATTERN
 from ionbus_parquet_cache.sync_cache import sync_cache_main
-from ionbus_parquet_cache.update_datasets import update_cache_main
-from ionbus_parquet_cache.yaml_create_datasets import create_cache_main
+from ionbus_parquet_cache.tests.legacy_commands import (
+    create_cache_main,
+    import_npd_main,
+    update_cache_main,
+)
 
 
 @pytest.fixture

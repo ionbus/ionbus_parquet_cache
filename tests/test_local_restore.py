@@ -7,7 +7,8 @@ from dataclasses import replace
 import pyarrow as pa
 import pytest
 
-from ionbus_parquet_cache import local_restore, v2
+import ionbus_parquet_cache as ipc
+from ionbus_parquet_cache import local_restore
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     _save,
     build_reference_cache,
@@ -19,6 +20,7 @@ from ionbus_parquet_cache.exceptions import (
 )
 from ionbus_parquet_cache.local_cleanup import cleanup
 from ionbus_parquet_cache.local_restore import republish
+from ionbus_parquet_cache.local_snapshots import _store
 from ionbus_parquet_cache.local_sync import sync_local
 
 FIRST = "1H4DW00"
@@ -36,7 +38,7 @@ def prices(tmp_path, monkeypatch):
     monkeypatch.setattr(
         local_restore, "generate_snapshot_suffix", lambda: next(ids)
     )
-    return v2._store(site / "market", "Daily_prices", "dated")
+    return _store(site / "market", "Daily_prices", "dated")
 
 
 def files(root):
@@ -54,7 +56,7 @@ def test_trim_undo_and_sync(prices, tmp_path):
     assert prices.read_data(old).Close.tolist() == [100, 101]
     dest = tmp_path / "dest"
     sync_local(prices.root.parent, dest, datasets=[prices.name])
-    dataset = v2.DatedParquetDataset.open(dest, prices.name)
+    dataset = ipc.DatedParquetDataset.open(dest, prices.name)
     assert dataset.current_suffix == TRIM
     restored = republish(prices, "undo-trim", snapshot=TRIM, apply=True)
     assert prices.latest() == UNDO
@@ -67,7 +69,7 @@ def test_trim_undo_and_sync(prices, tmp_path):
         )
         assert prices.read_provenance(manifest) == prices.read_provenance(old)
     assert all(p.read_bytes() == data for p, data in original.items())
-    history = v2.DatedParquetDataset.open(
+    history = ipc.DatedParquetDataset.open(
         prices.root.parent, prices.name
     ).cache_history()
     assert [
@@ -140,7 +142,7 @@ def test_noop_empty_and_duplicate_id(prices, monkeypatch):
 
 
 def test_month_preserves_overlap_and_buckets(prices):
-    store = v2._store(prices.root.parent, "Quotes", "dated")
+    store = _store(prices.root.parent, "Quotes", "dated")
     old = store.open()
     rows = old.inventory.to_pylist()
     for i, row in enumerate(list(rows)):
@@ -167,7 +169,7 @@ def test_month_preserves_overlap_and_buckets(prices):
 
 
 def test_non_dated_rollback(prices, monkeypatch):
-    store = v2._store(prices.root.parent, "calendar", "non-dated")
+    store = _store(prices.root.parent, "calendar", "non-dated")
     old = store.open()
     store.publish(
         replace(old, header=dict(old.header, suffix=UNDO)),

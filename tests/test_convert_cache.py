@@ -7,11 +7,15 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from ionbus_parquet_cache import v2
+import ionbus_parquet_cache as ipc
 from ionbus_parquet_cache.convert_cache import convert_trusted_cache
-from ionbus_parquet_cache.dated_dataset import DatedParquetDataset
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
+)
 from ionbus_parquet_cache.exceptions import ValidationError
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.non_dated_dataset import (
+    _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
+)
 from ionbus_parquet_cache.tests.test_v2_datasets import Prices
 
 
@@ -49,7 +53,7 @@ def test_convert_and_continue(tmp_path, monkeypatch, grain, history):
     )
     assert contents(old) == before
     assert not list(new.rglob("*.pkl.gz"))
-    converted = v2.DatedParquetDataset.open(new, "prices")
+    converted = ipc.DatedParquetDataset.open(new, "prices")
     assert converted.current_suffix == second
     assert converted.read_provenance()["prev"] == first
     assert converted.get_annotations() == {"key": {1: "value"}}
@@ -94,7 +98,7 @@ def test_convert_non_dated_and_preview(tmp_path, monkeypatch, capsys):
     assert "Test calendar" in capsys.readouterr().out
     assert not new.exists()
     assert convert_trusted_cache(old, new, all_snapshots=True) == 2
-    n = v2.NonDatedParquetDataset.open(new, "calendar")
+    n = ipc.NonDatedParquetDataset.open(new, "calendar")
     assert n.current_suffix == second
     assert n.get_notes(first) is None
     assert n.get_notes() == "Test calendar"
@@ -139,7 +143,7 @@ def test_bucketed_conversion_and_update(tmp_path, monkeypatch):
     )
     d.update(MockBucketedDataSource(d, ["AAPL", "MSFT"], [2022]))
     convert_trusted_cache(old, new)
-    converted = v2.DatedParquetDataset.open(new, "stocks")
+    converted = ipc.DatedParquetDataset.open(new, "stocks")
     assert (
         converted.read_data(instruments=["AAPL"]).ticker.tolist()
         == ["AAPL"] * 3
@@ -220,7 +224,9 @@ def test_preflight_collects_all_errors_before_copy(tmp_path, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(convert_cache, "_convert_file", forbidden)
-        patch.setattr(v2.NonDatedParquetDataset, "_import_with_id", forbidden)
+        patch.setattr(
+            ipc.NonDatedParquetDataset, "_import_with_id", forbidden
+        )
         for dry_run in (False, True):
             with pytest.raises(ValidationError) as error:
                 convert_trusted_cache(

@@ -10,23 +10,30 @@ import pyarrow.parquet as pq
 import pytest
 
 from ionbus_parquet_cache.builtin_sources import DPDSource
-from ionbus_parquet_cache.cache_registry import CacheRegistry, DatasetType
+from ionbus_parquet_cache.cache_registry import DatasetType
+from ionbus_parquet_cache.cache_registry import (
+    _LegacyCacheRegistry as CacheRegistry,
+)
 from ionbus_parquet_cache.cleanup_cache import cleanup_cache_main
 from ionbus_parquet_cache.dated_dataset import (
     DPD_CONFIG_EXCLUDED_FIELDS,
     DPD_CONFIG_FIELDS,
-    DatedParquetDataset,
     FileMetadata,
     dpd_config_from_dataset,
     dpd_from_config,
     dpd_from_metadata_config,
+)
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
 )
 from ionbus_parquet_cache.exceptions import (
     ConfigurationError,
     ValidationError,
 )
 from ionbus_parquet_cache.local_subset import _new_destination_dpd
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.non_dated_dataset import (
+    _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
+)
 from ionbus_parquet_cache.update_datasets import _discover_datasets_from_disk
 from ionbus_parquet_cache.yaml_config import DatasetConfig, load_yaml_file
 

@@ -11,9 +11,9 @@ import pyarrow.parquet as pq
 import pytest
 
 from ionbus_parquet_cache.builtin_sources import DPDSource, HiveParquetSource
+from ionbus_parquet_cache.dated_dataset import FileMetadata
 from ionbus_parquet_cache.dated_dataset import (
-    DatedParquetDataset,
-    FileMetadata,
+    _LegacyDatedParquetDataset as DatedParquetDataset,
 )
 from ionbus_parquet_cache.exceptions import (
     ConfigurationError,
@@ -334,7 +334,9 @@ class TestDPDSourceCacheRegistry:
     @pytest.fixture(autouse=True)
     def reset_registry(self) -> None:
         """Reset CacheRegistry before and after each test."""
-        from ionbus_parquet_cache.cache_registry import CacheRegistry
+        from ionbus_parquet_cache.cache_registry import (
+            _LegacyCacheRegistry as CacheRegistry,
+        )
 
         CacheRegistry.reset()
         yield
@@ -342,8 +344,11 @@ class TestDPDSourceCacheRegistry:
 
     def test_dpd_cache_name_uses_registry(self, tmp_path: Path) -> None:
         """DPDSource with dpd_cache_name should use CacheRegistry to look up source DPD."""
-        from ionbus_parquet_cache.cache_registry import CacheRegistry
         import pyarrow.parquet as pq
+
+        from ionbus_parquet_cache.cache_registry import (
+            _LegacyCacheRegistry as CacheRegistry,
+        )
 
         # Set up source cache with a DPD
         source_cache = tmp_path / "source_cache"
@@ -431,8 +436,11 @@ class TestDPDSourceCacheRegistry:
         self, tmp_path: Path
     ) -> None:
         """When both dpd_cache_name and dpd_cache_path are provided, dpd_cache_name takes precedence."""
-        from ionbus_parquet_cache.cache_registry import CacheRegistry
         import pyarrow.parquet as pq
+
+        from ionbus_parquet_cache.cache_registry import (
+            _LegacyCacheRegistry as CacheRegistry,
+        )
 
         # Set up source cache for registry (will be used)
         registry_cache = tmp_path / "registry_cache"
@@ -523,7 +531,9 @@ class TestDPDSourceCacheRegistry:
         self, tmp_path: Path
     ) -> None:
         """DPDSource with invalid dpd_cache_name should raise ConfigurationError."""
-        from ionbus_parquet_cache.cache_registry import CacheRegistry
+        from ionbus_parquet_cache.cache_registry import (
+            _LegacyCacheRegistry as CacheRegistry,
+        )
 
         # Set up registry with a different cache name
         some_cache = tmp_path / "some_cache"
@@ -555,7 +565,9 @@ class TestDPDSourceCacheRegistry:
         self, tmp_path: Path
     ) -> None:
         """DPDSource with valid cache but non-existent DPD should raise ConfigurationError."""
-        from ionbus_parquet_cache.cache_registry import CacheRegistry
+        from ionbus_parquet_cache.cache_registry import (
+            _LegacyCacheRegistry as CacheRegistry,
+        )
 
         # Set up registry with a valid but empty cache
         empty_cache = tmp_path / "empty_cache"

@@ -14,7 +14,9 @@ from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.non_dated_dataset import (
+    _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
+)
 from ionbus_parquet_cache.snapshot import generate_snapshot_suffix
 
 

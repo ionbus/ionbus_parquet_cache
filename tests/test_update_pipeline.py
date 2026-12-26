@@ -14,7 +14,9 @@ import pytest
 
 from ionbus_parquet_cache.data_cleaner import DataCleaner
 from ionbus_parquet_cache.data_source import DataSource
-from ionbus_parquet_cache.dated_dataset import DatedParquetDataset
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
+)
 from ionbus_parquet_cache.exceptions import (
     SchemaMismatchError,
     ValidationError,

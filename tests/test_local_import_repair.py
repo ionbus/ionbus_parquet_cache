@@ -6,7 +6,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from ionbus_parquet_cache import import_npd, local_repair, v2
+import ionbus_parquet_cache as ipc
+from ionbus_parquet_cache import import_npd, local_repair
+from ionbus_parquet_cache.local_snapshots import _store
 from ionbus_parquet_cache.tests.test_local_snapshots import (
     FIRST,
     SECOND,
@@ -19,7 +21,10 @@ def cache(tmp_path, monkeypatch):
     root = tmp_path / "cache"
     root.mkdir()
     ids = iter([FIRST, SECOND, "1H4DW02"])
-    monkeypatch.setattr(v2, "generate_snapshot_suffix", lambda: next(ids))
+    monkeypatch.setattr(
+        "ionbus_parquet_cache.non_dated_dataset.generate_snapshot_suffix",
+        lambda: next(ids),
+    )
     return root
 
 
@@ -29,7 +34,7 @@ def run_import(monkeypatch, cache, source, *args):
         "argv",
         ["import-npd", str(cache), "calendar", str(source), *args],
     )
-    return import_npd.v2_main()
+    return import_npd.import_npd_main()
 
 
 def run_repair(monkeypatch, cache, *args):
@@ -58,7 +63,7 @@ def test_import_preview_and_publish(cache, monkeypatch, directory):
     assert run_import(monkeypatch, cache, source, "--dry-run", *args) == 0
     assert not list(cache.iterdir())
     assert run_import(monkeypatch, cache, source, *args) == 0
-    d = v2.NonDatedParquetDataset.open(cache, "calendar")
+    d = ipc.NonDatedParquetDataset.open(cache, "calendar")
     assert d.current_suffix == SECOND
     assert d.get_notes() == "Calendar"
     assert d.read_provenance()["flags"] == {1: "numeric", "1": "string"}
@@ -93,7 +98,7 @@ def test_manifest_is_never_import_data(cache, monkeypatch):
     assert run_import(monkeypatch, cache, metadata) == 1
     pq.write_table(pa.table({"x": [2]}), source / "data.parquet")
     assert run_import(monkeypatch, cache, source) == 0
-    assert v2.NonDatedParquetDataset.open(
+    assert ipc.NonDatedParquetDataset.open(
         cache, "calendar"
     ).read_data().x.tolist() == [2]
 
@@ -112,7 +117,7 @@ def test_legacy_non_dated_guard(cache, monkeypatch):
 
 @pytest.mark.parametrize("damage", ["missing", "malformed", "stale"])
 def test_repair_dated(cache, monkeypatch, damage):
-    store = v2._store(cache, "calendar", "dated")
+    store = _store(cache, "calendar", "dated")
     store.publish(daily(store, FIRST))
     store.publish(daily(store, SECOND), provenance={"id": SECOND})
     pointer = store.root / "latest"
@@ -135,7 +140,7 @@ def test_repair_dated(cache, monkeypatch, damage):
 
 @pytest.mark.parametrize("part", ["data", "provenance", "manifest"])
 def test_bad_newest_snapshot_never_falls_back(cache, monkeypatch, part):
-    store = v2._store(cache, "calendar", "dated")
+    store = _store(cache, "calendar", "dated")
     store.publish(daily(store, FIRST))
     newest = store.publish(daily(store, SECOND), provenance={"id": SECOND})
     pointer = store.root / "latest"

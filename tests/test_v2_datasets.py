@@ -10,6 +10,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from ionbus_parquet_cache import (
+    CacheRegistry,
+    DatedParquetDataset,
+    NonDatedParquetDataset,
+)
 from ionbus_parquet_cache.data_source import DataSource
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     build_reference_cache,
@@ -20,11 +25,6 @@ from ionbus_parquet_cache.exceptions import (
     ValidationError,
 )
 from ionbus_parquet_cache.local_rename import rename_dataset
-from ionbus_parquet_cache.v2 import (
-    CacheRegistry,
-    DatedParquetDataset,
-    NonDatedParquetDataset,
-)
 
 
 class Prices(DataSource):
@@ -52,7 +52,8 @@ def local_only(monkeypatch):
         lambda: next(ids),
     )
     monkeypatch.setattr(
-        "ionbus_parquet_cache.v2.generate_snapshot_suffix", lambda: next(ids)
+        "ionbus_parquet_cache.non_dated_dataset.generate_snapshot_suffix",
+        lambda: next(ids),
     )
 
     def forbidden(*args, **kwargs):
@@ -251,7 +252,8 @@ def test_same_second_update_and_import(tmp_path, monkeypatch):
     pq.write_table(pa.table({"x": [1]}), src)
     calendar = NonDatedParquetDataset(cache_dir=tmp_path, name="calendar")
     monkeypatch.setattr(
-        "ionbus_parquet_cache.v2.generate_snapshot_suffix", lambda: first
+        "ionbus_parquet_cache.non_dated_dataset.generate_snapshot_suffix",
+        lambda: first,
     )
     calendar.import_snapshot(src)
     with pytest.raises(SnapshotPublishError, match=f"{first}.*same second"):
@@ -307,3 +309,24 @@ def test_rename_preserves_creation_names_and_snapshot_bytes(tmp_path, dated):
     for path, data in before.items():
         if path.name != "latest":
             assert (moved / path).read_bytes() == data
+
+
+def test_public_imports_use_manifest_api():
+    import ionbus_parquet_cache as ipc
+    from ionbus_parquet_cache import (
+        cache_registry,
+        dated_dataset,
+        non_dated_dataset,
+    )
+    from ionbus_parquet_cache.local_subset import local_subset
+    from ionbus_parquet_cache.snapshot_metadata import SnapshotMetadata
+
+    assert ipc.DatedParquetDataset is dated_dataset.DatedParquetDataset
+    assert (
+        ipc.NonDatedParquetDataset is non_dated_dataset.NonDatedParquetDataset
+    )
+    assert ipc.CacheRegistry is cache_registry.CacheRegistry
+    assert ipc.local_subset is local_subset
+    assert ipc.SnapshotMetadata is SnapshotMetadata
+    assert not hasattr(SnapshotMetadata, "from_pickle")
+    assert not hasattr(SnapshotMetadata, "to_pickle")

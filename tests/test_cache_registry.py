@@ -9,13 +9,18 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from ionbus_parquet_cache.cache_registry import CacheRegistry, DatasetType
+from ionbus_parquet_cache.cache_registry import DatasetType
+from ionbus_parquet_cache.cache_registry import (
+    _LegacyCacheRegistry as CacheRegistry,
+)
+from ionbus_parquet_cache.dated_dataset import FileMetadata
 from ionbus_parquet_cache.dated_dataset import (
-    DatedParquetDataset,
-    FileMetadata,
+    _LegacyDatedParquetDataset as DatedParquetDataset,
 )
 from ionbus_parquet_cache.exceptions import SnapshotNotFoundError
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.non_dated_dataset import (
+    _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
+)
 
 
 @pytest.fixture(autouse=True)

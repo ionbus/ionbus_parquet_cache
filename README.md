@@ -1,5 +1,9 @@
 # ionbus_parquet_cache
 
+> **Version 2 RC1** uses local Parquet manifests. See the [local guide](docs/design/local_reference.md)
+> for the current API and commands. Convert trusted 1.x caches into a separate
+> directory. The reference below describes 1.x.
+
 ![IonBus Parquet Cache](ionbus_parquet_cache.png)
 
 <!-- TOC start (generated with https://bitdowntoc.derlin.ch/) -->

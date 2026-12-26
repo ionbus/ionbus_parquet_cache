@@ -12,9 +12,11 @@ import pyarrow as pa
 import pytest
 
 from ionbus_parquet_cache.dated_dataset import (
-    DatedParquetDataset,
     FileMetadata,
     SnapshotMetadata,
+)
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
 )
 from ionbus_parquet_cache.exceptions import (
     ConfigurationError,
@@ -1191,8 +1193,8 @@ class TestBackfillValidation:
     ) -> None:
         """Backfill should raise ValidationError if start_date >= cache_start_date."""
         from ionbus_parquet_cache.data_source import DataSource
-        from ionbus_parquet_cache.partition import PartitionSpec
         from ionbus_parquet_cache.exceptions import ValidationError
+        from ionbus_parquet_cache.partition import PartitionSpec
 
         class MockSource(DataSource):
             """Mock source for testing."""
@@ -1241,8 +1243,8 @@ class TestBackfillValidation:
     ) -> None:
         """Backfill should raise if start_date equals cache_start_date."""
         from ionbus_parquet_cache.data_source import DataSource
-        from ionbus_parquet_cache.partition import PartitionSpec
         from ionbus_parquet_cache.exceptions import ValidationError
+        from ionbus_parquet_cache.partition import PartitionSpec
 
         class MockSource(DataSource):
             """Mock source for testing."""

@@ -15,13 +15,15 @@ from typing import Any
 import pyarrow.dataset as pds
 from ionbus_utils.logging_utils import logger
 
-from ionbus_parquet_cache import v2
 from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
 from ionbus_parquet_cache.layout_guard import check_legacy_cache
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.local_snapshots import _local_root
+from ionbus_parquet_cache.non_dated_dataset import (
+    NonDatedParquetDataset,
+)
 from ionbus_parquet_cache.snapshot import generate_snapshot_suffix
 from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
 
@@ -37,7 +39,7 @@ def import_npd_main(
     Returns:
         Exit code (0 for success, non-zero for errors).
     """
-    use_v2 = issubclass(dataset_cls, v2.NonDatedParquetDataset)
+    use_v2 = issubclass(dataset_cls, NonDatedParquetDataset)
     parser = argparse.ArgumentParser(
         prog=(
             "import-npd"
@@ -129,10 +131,10 @@ def _run_import_npd(
 ) -> int:
     """Validate and import a parquet source into an NPD snapshot."""
     _validate_dataset_name(name)
-    use_v2 = issubclass(dataset_cls, v2.NonDatedParquetDataset)
+    use_v2 = issubclass(dataset_cls, NonDatedParquetDataset)
     if use_v2:
-        v2._local_root(cache_dir)
-        v2._local_root(source_path)
+        _local_root(cache_dir)
+        _local_root(source_path)
         if ":" in name or name.casefold() in {"code", "yaml", "non-dated"}:
             raise ValidationError(f"Reserved dataset name: {name}")
 
@@ -331,11 +333,6 @@ def _snapshot_destination(
     if source.is_dir():
         return npd_dir / f"{npd.name}_{suffix}"
     return npd_dir / f"{npd.name}_{suffix}.parquet"
-
-
-def v2_main() -> int:
-    """Installed command for local v2 imports."""
-    return import_npd_main(dataset_cls=v2.NonDatedParquetDataset)
 
 
 def main() -> None:

@@ -18,12 +18,16 @@ from ionbus_parquet_cache.local_cleanup import (
     checked_history,
     plan_retention,
 )
-from ionbus_parquet_cache.local_snapshots import LocalSnapshots, staged_file
+from ionbus_parquet_cache.local_snapshots import (
+    LocalSnapshots,
+    _local_root,
+    _store,
+    staged_file,
+)
 from ionbus_parquet_cache.snapshot_manifest import (
     local_path,
     validate_dataset,
 )
-from ionbus_parquet_cache.v2 import _local_root, _store
 
 _RESERVED = {"code", "yaml", "non-dated"}
 

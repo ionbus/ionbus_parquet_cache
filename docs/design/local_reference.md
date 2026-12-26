@@ -1,7 +1,6 @@
 # Local version 2 reference site
 
-Use `ionbus_parquet_cache.v2` for local RC1 datasets. The package root
-imports and legacy maintenance modules still use the 1.x layout. Keep the two
+Import local RC1 datasets directly from `ionbus_parquet_cache`. Keep the two
 cache roots separate. The 1.x writers and maintenance tools in this tree
 recognize ID-only manifests even without `latest`. The released 1.8.2.0
 guard can miss these datasets when the pointer is absent. Older tools
@@ -126,7 +125,7 @@ dataset updates leave the catalog alone.
 ## Dataset and registry APIs
 
 ```python
-from ionbus_parquet_cache.v2 import CacheRegistry, DatedParquetDataset
+from ionbus_parquet_cache import CacheRegistry, DatedParquetDataset
 
 registry = CacheRegistry()
 registry.add_cache("market", site / "market")
@@ -176,8 +175,7 @@ still needs a readable dataset schema.
 Use `--info-file PATH` for YAML notes, annotations and column descriptions.
 Omitted fields carry forward. Use `--provenance-file PATH` for a YAML mapping
 specific to this snapshot. The writer stores it as JSON and records the
-reference in the manifest. The older `python -m ionbus_parquet_cache.import_npd`
-invocation operates on 1.x caches only.
+reference in the manifest.
 
 ## Convert a trusted local 1.x cache
 
@@ -266,8 +264,8 @@ python -m pytest tests/test_local_snapshots.py tests/test_site_catalog.py tests/
 
 ## Local sync
 
-Use the v2 module directly during RC1 development. The installed 1.x sync
-command still targets the older layout. The examples below assume the
+The installed `sync-cache` command runs the same local sync as the module below.
+The examples assume the
 reference site above and a new destination outside the source cache.
 
 ```bash
@@ -446,9 +444,8 @@ subset-cache /tmp/subset.yaml --dry-run --count
 subset-cache /tmp/subset.yaml
 ```
 
-The Python equivalent is `v2.local_subset("/tmp/subset.yaml")` after
-`from ionbus_parquet_cache import v2`. The original
-`python -m ionbus_parquet_cache.local_subset` entry point uses 1.x.
+The Python equivalent is `local_subset("/tmp/subset.yaml")` after
+`from ionbus_parquet_cache import local_subset`.
 
 The example selects one row. The writer pins the source snapshot and
 publishes an independent dated dataset. Use `--source-snapshot ID` to

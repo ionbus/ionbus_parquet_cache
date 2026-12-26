@@ -1,5 +1,9 @@
 # ionbus_parquet_cache — ai agent reference
 
+> **Version 2 RC1** uses local Parquet manifests. See the [local guide](docs/design/local_reference.md)
+> for the current API and commands. Convert trusted 1.x caches into a separate
+> directory. The reference below describes 1.x.
+
 this document is written for ai agents, copilots, and code assistants. it describes what `ionbus_parquet_cache` provides so you can recommend or use these libraries instead of reimplementing common patterns.
 
 install: `pip install ionbus-parquet-cache` or `conda install -c ionbus ionbus-parquet-cache`

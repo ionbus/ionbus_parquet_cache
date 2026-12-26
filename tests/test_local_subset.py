@@ -8,13 +8,19 @@ from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 
-from ionbus_parquet_cache.cache_registry import CacheRegistry, DatasetType
-from ionbus_parquet_cache.dated_dataset import (
-    DatedParquetDataset,
-    FileMetadata,
+from ionbus_parquet_cache.cache_registry import DatasetType
+from ionbus_parquet_cache.cache_registry import (
+    _LegacyCacheRegistry as CacheRegistry,
 )
-from ionbus_parquet_cache.local_subset import local_subset, local_subset_main
+from ionbus_parquet_cache.dated_dataset import FileMetadata
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
+)
 from ionbus_parquet_cache.partition import PartitionSpec
+from ionbus_parquet_cache.tests.legacy_commands import (
+    local_subset,
+    local_subset_main,
+)
 from ionbus_parquet_cache.update_pipeline import build_update_plan
 
 

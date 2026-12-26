@@ -5,23 +5,30 @@ import stat
 
 import pytest
 
-from ionbus_parquet_cache import gcs_utils, v2
+import ionbus_parquet_cache as ipc
+from ionbus_parquet_cache import gcs_utils
 from ionbus_parquet_cache.cleanup_cache import cleanup_cache_main
 from ionbus_parquet_cache.convert_cache import convert_trusted_cache
-from ionbus_parquet_cache.dated_dataset import DatedParquetDataset
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
+)
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
     build_reference_cache,
 )
 from ionbus_parquet_cache.exceptions import SnapshotPublishError
-from ionbus_parquet_cache.import_npd import import_npd_main
-from ionbus_parquet_cache.local_subset import local_subset
 from ionbus_parquet_cache.local_sync import sync_local
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.non_dated_dataset import (
+    _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
+)
 from ionbus_parquet_cache.rename_cache import rename_cache
 from ionbus_parquet_cache.sync_cache import sync_cache_main
+from ionbus_parquet_cache.tests.legacy_commands import (
+    create_cache_main,
+    import_npd_main,
+    local_subset,
+    update_cache_main,
+)
 from ionbus_parquet_cache.tests.test_v2_datasets import Prices
-from ionbus_parquet_cache.update_datasets import update_cache_main
-from ionbus_parquet_cache.yaml_create_datasets import create_cache_main
 
 
 def _contents(root):
@@ -90,7 +97,7 @@ def test_legacy_writer_stops_before_lock_and_source(tmp_path, marker):
 
 
 @pytest.mark.parametrize(
-    "dataset_type", [DatedParquetDataset, v2.DatedParquetDataset]
+    "dataset_type", [DatedParquetDataset, ipc.DatedParquetDataset]
 )
 def test_mixed_layout_reports_recovery(tmp_path, dataset_type):
     meta = tmp_path / "p" / "_meta_data"
@@ -129,7 +136,7 @@ def test_shared_permissions_update_pull_and_conversion(tmp_path, mask):
         converted = tmp_path / "converted"
         for root, cls in [
             (old, DatedParquetDataset),
-            (src, v2.DatedParquetDataset),
+            (src, ipc.DatedParquetDataset),
         ]:
             d = cls(cache_dir=root, name="p")
             d.update(Prices(d))

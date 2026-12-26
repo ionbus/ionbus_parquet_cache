@@ -8,8 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ionbus_parquet_cache.exceptions import ValidationError
-from ionbus_parquet_cache.local_snapshots import LocalSnapshots
-from ionbus_parquet_cache.v2 import _store
+from ionbus_parquet_cache.local_snapshots import LocalSnapshots, _store
 
 
 @dataclass(frozen=True)

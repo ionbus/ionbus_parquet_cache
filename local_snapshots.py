@@ -256,3 +256,28 @@ def to_pandas(table: pa.Table, date_col: str | None) -> pd.DataFrame:
             table[date_col].to_pandas(date_as_object=False).array
         )
     return frame
+
+
+def _local_root(cache_dir: str | Path) -> Path:
+    if str(cache_dir).lower().startswith(("gs:", "s3:", "http:", "https:")):
+        raise ValidationError("RC1 requires a local cache directory")
+    return Path(cache_dir)
+
+
+def _store(cache_dir: str | Path, name: str, kind: str) -> LocalSnapshots:
+    path = name if kind == "dated" else f"non-dated/{name}"
+    return LocalSnapshots(
+        local_path(_local_root(cache_dir), path), name, kind
+    )
+
+
+def _update_store(cache_dir: str | Path, name: str) -> LocalSnapshots:
+    """Validate a local update target before loading configured code."""
+    store = _store(cache_dir, name, "dated")
+    if name.casefold() in {"code", "yaml", "non-dated"} or ":" in name:
+        raise ValidationError(f"Reserved dataset name: {name}")
+    if store.root.is_symlink() or (
+        store.root.exists() and not store.root.is_dir()
+    ):
+        raise ValidationError(f"Invalid update directory: {store.root}")
+    return store

@@ -11,9 +11,10 @@ import duckdb
 import yaml
 
 from ionbus_parquet_cache.exceptions import ParquetCacheError, ValidationError
+from ionbus_parquet_cache.local_snapshots import _local_root, _store
+from ionbus_parquet_cache.parquet_dataset_base import _config
 from ionbus_parquet_cache.site_catalog import publish_catalog, read_catalog
 from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
-from ionbus_parquet_cache.v2 import _config, _local_root, _store
 
 _SITE = {"site_id", "name", "catalog_uri", "caches"}
 _CACHE = {"name", "root_uri", "local_root", "listing"}

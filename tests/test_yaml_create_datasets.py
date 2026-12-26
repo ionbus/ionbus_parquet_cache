@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from ionbus_parquet_cache.tests.legacy_commands import create_cache_main
 from ionbus_parquet_cache.yaml_create_datasets import (
     check_config_consistency,
-    create_cache_main,
 )
 
 
@@ -922,7 +922,9 @@ datasets:
         assert result_with == 0
 
         # Verify dataset still uses month partition (from stored config)
-        from ionbus_parquet_cache.dated_dataset import DatedParquetDataset
+        from ionbus_parquet_cache.dated_dataset import (
+            _LegacyDatedParquetDataset as DatedParquetDataset,
+        )
 
         dpd = DatedParquetDataset(
             cache_dir=cache, name="test_dataset", date_col="Date"

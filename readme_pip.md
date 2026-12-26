@@ -1,5 +1,9 @@
 # ionbus_parquet_cache
 
+> **Version 2 RC1** uses local Parquet manifests. See the [local guide](https://github.com/ionbus/ionbus_parquet_cache/blob/main/docs/design/local_reference.md)
+> for the current API and commands. Convert trusted 1.x caches into a separate
+> directory. The reference below describes 1.x.
+
 Python tools for managing versioned Parquet datasets with date partitioning,
 snapshot versioning, multi-cache lookup, YAML-driven dataset creation, NPD
 snapshot imports, and CLI workflows for update, cleanup, and synchronization.

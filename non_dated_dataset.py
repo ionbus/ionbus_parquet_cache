@@ -8,24 +8,33 @@ updates. All snapshots live in the `non-dated/` subdirectory of the cache.
 from __future__ import annotations
 
 import gzip
+import os
 import pickle
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.dataset as pds
 from pydantic import PrivateAttr, computed_field
 
+from ionbus_parquet_cache import snapshot_json
 from ionbus_parquet_cache.exceptions import (
     SnapshotNotFoundError,
     SnapshotPublishError,
     ValidationError,
 )
 from ionbus_parquet_cache.layout_guard import check_dataset
+from ionbus_parquet_cache.local_snapshots import (
+    _local_root,
+    check_snapshot_order,
+)
 from ionbus_parquet_cache.parquet_dataset_base import (
     SNAPSHOT_INFO_PICKLE_PROTOCOL,
     ParquetDataset,
+    _LocalDataset,
 )
 from ionbus_parquet_cache.snapshot import (
     extract_suffix_from_filename,
@@ -33,9 +42,14 @@ from ionbus_parquet_cache.snapshot import (
     get_current_suffix,
 )
 from ionbus_parquet_cache.snapshot_history import SnapshotProvenanceRef
+from ionbus_parquet_cache.snapshot_manifest import (
+    Manifest,
+    file_reference,
+    local_path,
+)
 
 
-class NonDatedParquetDataset(ParquetDataset):
+class _LegacyNonDatedParquetDataset(ParquetDataset):
     """
     Parquet dataset without date-based partitioning.
 
@@ -582,4 +596,159 @@ class NonDatedParquetDataset(ParquetDataset):
             )
             result["snapshot_count"] = snapshot_count
 
+        return result
+
+
+class NonDatedParquetDataset(_LocalDataset, _LegacyNonDatedParquetDataset):
+    """Import immutable files or Hive-partitioned directories."""
+
+    @classmethod
+    def open(cls, cache_dir, name, *, snapshot=None, ignore_latest=False):
+        dataset = cls(cache_dir=cache_dir, name=name)
+        dataset._pin(
+            dataset._store.open(snapshot, ignore_latest=ignore_latest)
+        )
+        return dataset
+
+    def _pin(self, manifest: Manifest) -> None:
+        super()._pin(manifest)
+        self._is_directory_snapshot = manifest.header.get(
+            "directory_snapshot"
+        )
+
+    def import_snapshot(
+        self,
+        source_path,
+        info=None,
+        provenance=None,
+        *,
+        dry_run: bool = False,
+        skip_validation: bool = False,
+    ) -> str:
+        """Validate a local import and return its proposed or published ID."""
+        self._before_write()
+        return self._import_with_id(
+            _local_root(source_path),
+            generate_snapshot_suffix(),
+            self._resolve_import_info(info),
+            self._normalize_import_provenance(provenance),
+            dry_run=dry_run,
+            skip_validation=skip_validation,
+        )
+
+    def _import_with_id(
+        self,
+        source: Path,
+        suffix: str,
+        attributes: dict,
+        payload: dict | None,
+        *,
+        dry_run: bool = False,
+        skip_validation: bool = False,
+    ):
+        """Used by normal imports and the trusted converter."""
+        store = self._store
+        store.check_layout()
+        manifest_path = store._manifest_path(suffix)
+        if not source.exists():
+            raise FileNotFoundError(source)
+        if "_meta_data" in source.resolve().parts:
+            raise ValidationError("Cannot import snapshot metadata as data")
+        snapshot_json.dumps(attributes)
+        snapshot_json.dumps(payload)
+        if not source.is_file() and not source.is_dir():
+            raise SnapshotPublishError(f"Invalid import source {source}")
+        check_snapshot_order(self.current_suffix, suffix)
+        target = local_path(store.root, f"_data/{suffix}")
+        if os.path.lexists(target):
+            raise SnapshotPublishError(
+                f"Destination already exists: {target}"
+            )
+        directory = source.is_dir()
+        dataset = pds.dataset(
+            source,
+            format="parquet",
+            partitioning="hive" if directory else None,
+        )
+        partition_keys = set()
+        files = []
+        if not dry_run:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        with (
+            nullcontext()
+            if dry_run
+            else TemporaryDirectory(dir=target.parent)
+        ) as staging:
+            staged = Path(staging) / suffix if staging is not None else None
+            for fragment in dataset.get_fragments():
+                path = Path(fragment.path)
+                if directory and not path.resolve().is_relative_to(
+                    source.resolve()
+                ):
+                    raise ValidationError(
+                        f"File outside import directory: {path}"
+                    )
+                relative = (
+                    path.relative_to(source)
+                    if directory
+                    else Path("data.parquet")
+                )
+                if "_meta_data" in path.resolve().parts:
+                    raise ValidationError(
+                        "Cannot import snapshot metadata as data"
+                    )
+                if not skip_validation:
+                    # Dataset discovery can infer the schema from only one file.
+                    _ = fragment.physical_schema
+                if staged is None:
+                    ref = file_reference(path.parent, path.name)
+                else:
+                    dest = local_path(staged, relative.as_posix())
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, dest)
+                    ref = file_reference(staged, relative.as_posix())
+                ref["path"] = f"_data/{suffix}/{relative.as_posix()}"
+                values = pds.get_partition_keys(fragment.partition_expression)
+                partition_keys.update(values)
+                ref["partition_values"] = values or None
+                files.append(ref)
+            if not files:
+                raise ValidationError("No Parquet files to import")
+            partitions = pa.schema(
+                [
+                    field
+                    for field in dataset.schema
+                    if field.name in partition_keys
+                ]
+            )
+            manifest = Manifest.build(
+                name=self.name,
+                kind="non-dated",
+                suffix=suffix,
+                schema=dataset.schema,
+                partitions=partitions,
+                files=files,
+                directory_snapshot=directory,
+                **attributes,
+            )
+            if staged is None:
+                return suffix
+            staged.rename(target)
+        try:
+            published = store.publish(manifest, provenance=payload)
+        except Exception:
+            # A failed pointer replacement leaves a recoverable manifest.
+            if not manifest_path.exists():
+                shutil.rmtree(target)
+            raise
+        self._pin(published)
+        return suffix
+
+    def summary(self):
+        result = ParquetDataset.summary(self)
+        result.update(
+            npd_dir=str(self.npd_dir),
+            is_directory_snapshot=self._is_directory_snapshot,
+            snapshot_count=sum(1 for _ in self._store._ids()),
+        )
         return result

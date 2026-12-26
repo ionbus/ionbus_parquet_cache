@@ -25,10 +25,13 @@ from pydantic import BeforeValidator, PrivateAttr
 
 from ionbus_parquet_cache.exceptions import (
     SnapshotNotFoundError,
+    SnapshotPublishError,
     ValidationError,
 )
 from ionbus_parquet_cache.filter_utils import build_dataset_filter
+from ionbus_parquet_cache.local_snapshots import LocalSnapshots, _store
 from ionbus_parquet_cache.snapshot_history import SnapshotProvenanceRef
+from ionbus_parquet_cache.snapshot_manifest import Manifest
 
 SNAPSHOT_INFO_PICKLE_PROTOCOL = 4
 SNAPSHOT_INFO_KEYS = frozenset(
@@ -698,3 +701,97 @@ class ParquetDataset(PDYaml, ABC):
             result["num_columns"] = len(self._schema)
 
         return result
+
+
+def _config(header: dict) -> dict:
+    """Required reader fields always take precedence over captured settings."""
+    config = dict(header.get("yaml_config", {}))
+    for key in (
+        "partition_columns",
+        "date_col",
+        "date_partition",
+        "instrument_column",
+        "num_instrument_buckets",
+        "description",
+        *SNAPSHOT_INFO_KEYS,
+    ):
+        if key in header:
+            config[key] = header[key]
+    return config
+
+
+class _LocalDataset(ParquetDataset):
+    """Pin a validated manifest until the next explicit refresh."""
+
+    _manifest: Manifest | None = PrivateAttr(default=None)
+
+    def model_post_init(self, context: Any, /) -> None:
+        super().model_post_init(context)
+        _store(self.cache_dir, self.name, self._kind)
+
+    @property
+    def _kind(self) -> str:
+        return "dated" if self.is_dated_dataset_type else "non-dated"
+
+    @property
+    def _store(self) -> LocalSnapshots:
+        return _store(self.cache_dir, self.name, self._kind)
+
+    def _discover_current_suffix(self) -> str:
+        return self._store.latest()
+
+    def _pin(self, manifest: Manifest) -> None:
+        self.invalidate_read_cache()
+        self.current_suffix = manifest.header["suffix"]
+        self._manifest = manifest
+        self._schema = manifest.schema
+
+    def invalidate_read_cache(self) -> None:
+        super().invalidate_read_cache()
+        self._manifest = None
+
+    def _selected(self, snapshot: str | None = None) -> Manifest:
+        if self._manifest is not None and snapshot in (
+            None,
+            self.current_suffix,
+        ):
+            return self._manifest
+        manifest = self._store.open(
+            snapshot if snapshot is not None else self.current_suffix
+        )
+        if snapshot is None:
+            self._pin(manifest)
+        return manifest
+
+    def refresh(self) -> bool:
+        suffix = self._store.latest()
+        if suffix == self.current_suffix:
+            return False
+        self._pin(self._store.open(suffix))
+        return True
+
+    def _load_schema(self) -> pa.Schema | None:
+        if self.current_suffix is None and not self._store.root.exists():
+            return None
+        return self._selected().schema
+
+    def _build_dataset(self) -> pds.Dataset:
+        return self._store.dataset(self._selected())
+
+    def _build_dataset_for_snapshot(self, suffix: str) -> pds.Dataset:
+        return self._store.dataset(self._selected(suffix))
+
+    def _load_snapshot_info(self, snapshot: str | None = None) -> dict:
+        return _config(self._selected(snapshot).header)
+
+    def read_provenance(self, snapshot: str | None = None) -> dict:
+        return self._store.read_provenance(self._selected(snapshot))
+
+    def _before_write(self) -> None:
+        suffix = self._store.current_for_write()
+        if self.current_suffix is not None and self.current_suffix != suffix:
+            raise SnapshotPublishError(
+                "Stale snapshot. Refresh before writing."
+            )
+        if suffix is not None:
+            self._selected()

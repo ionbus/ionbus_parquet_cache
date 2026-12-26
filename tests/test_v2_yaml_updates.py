@@ -5,7 +5,8 @@ import sys
 import pyarrow as pa
 import pytest
 
-from ionbus_parquet_cache import update_datasets, v2, yaml_create_datasets
+import ionbus_parquet_cache as ipc
+from ionbus_parquet_cache import update_datasets, yaml_create_datasets
 from ionbus_parquet_cache.dated_dataset import SnapshotMetadata
 from ionbus_parquet_cache.yaml_config import load_yaml_file
 
@@ -18,7 +19,7 @@ def config(tmp_path, monkeypatch):
     monkeypatch.setattr(SnapshotMetadata, "from_pickle", forbidden)
     monkeypatch.setattr(SnapshotMetadata, "to_pickle", forbidden)
     monkeypatch.delenv("IBU_PARQUET_CACHE", raising=False)
-    monkeypatch.setattr(v2.CacheRegistry, "_instance", None)
+    monkeypatch.setattr(ipc.CacheRegistry, "_instance", None)
     ids = iter(["1H4DW00", "1H4DW01", "1H4DW02", "1H4DW03"])
     monkeypatch.setattr(
         "ionbus_parquet_cache.dated_dataset.generate_snapshot_suffix",
@@ -30,7 +31,7 @@ def config(tmp_path, monkeypatch):
 import datetime as dt
 import pandas as pd
 from ionbus_parquet_cache.data_source import DataSource
-from ionbus_parquet_cache.v2 import DatedParquetDataset
+from ionbus_parquet_cache import DatedParquetDataset
 
 class Prices(DataSource):
     def __init__(self, dataset, scale):
@@ -66,13 +67,13 @@ datasets:
 
 def create(config, *args):
     return yaml_create_datasets.create_cache_main(
-        [str(config), *args], dataset_cls=v2.DatedParquetDataset
+        [str(config), *args], dataset_cls=ipc.DatedParquetDataset
     )
 
 
 def update(root, *args):
     return update_datasets.update_cache_main(
-        [str(root), *args], dataset_cls=v2.DatedParquetDataset
+        [str(root), *args], dataset_cls=ipc.DatedParquetDataset
     )
 
 
@@ -88,8 +89,8 @@ def test_yaml_and_saved_updates(config, tmp_path, monkeypatch):
             "2024-01-02",
         ],
     )
-    assert yaml_create_datasets.v2_main() == 0
-    prices = v2.DatedParquetDataset.open(tmp_path, "prices")
+    assert yaml_create_datasets.create_cache_main() == 0
+    prices = ipc.DatedParquetDataset.open(tmp_path, "prices")
     assert prices.schema.field("Date").type == pa.date32()
     assert prices.read_data().Close.tolist() == [10, 20]
     assert prices.get_notes() == "Closing prices"
@@ -99,7 +100,7 @@ def test_yaml_and_saved_updates(config, tmp_path, monkeypatch):
     assert create(config, "--end-date", "2024-01-03") == 0
     config.unlink()
     monkeypatch.setattr(sys, "argv", ["update-cache", str(tmp_path)])
-    assert update_datasets.v2_main() == 0
+    assert update_datasets.update_cache_main() == 0
     assert prices.refresh()
     assert prices.read_data().Close.tolist() == [10, 20, 30, 40]
     assert prices.read_provenance() == {"previous": "1H4DW01", "scale": 10}
@@ -113,7 +114,7 @@ def test_config_preservation(config, tmp_path):
     config.write_text(config.read_text().replace("month", "day"))
     assert create(config) == 1
     assert create(config, "--preserve-config") == 0
-    prices = v2.DatedParquetDataset.open(tmp_path, "prices")
+    prices = ipc.DatedParquetDataset.open(tmp_path, "prices")
     assert prices.date_partition == "month"
     assert prices.read_data().Close.tolist() == [10, 20, 30, 40]
 
@@ -123,7 +124,7 @@ def test_builtin_dpd_source(config, tmp_path, alias):
     assert create(config) == 0
     options = "dpd_name: prices"
     if alias:
-        v2.CacheRegistry.instance(market=tmp_path)
+        ipc.CacheRegistry.instance(market=tmp_path)
         options += ", dpd_cache_name: market"
     config.write_text(f"""datasets:
   replica:
@@ -134,7 +135,7 @@ def test_builtin_dpd_source(config, tmp_path, alias):
     assert create(config, "--end-date", "2024-01-02") == 0
     config.unlink()
     assert update(tmp_path, "replica") == 0
-    replica = v2.DatedParquetDataset.open(tmp_path, "replica")
+    replica = ipc.DatedParquetDataset.open(tmp_path, "replica")
     assert replica.read_data().Close.tolist() == [10, 20, 30, 40]
 
 
@@ -164,9 +165,7 @@ def test_broken_target_fails_before_loading_source(
 
 def test_dry_run_and_factory(config, tmp_path):
     cfg = load_yaml_file(config, tmp_path)["prices"]
-    assert isinstance(
-        cfg.to_dpd(dataset_cls=v2.DatedParquetDataset), v2.DatedParquetDataset
-    )
+    assert isinstance(cfg.to_dpd(), ipc.DatedParquetDataset)
     assert create(config, "--dry-run") == 0
     assert not (tmp_path / "prices").exists()
     assert create(config, "--preserve-config") == 1
@@ -212,7 +211,7 @@ class Adjust(DataCleaner):
         )
         == 0
     )
-    prices = v2.DatedParquetDataset.open(tmp_path, "prices")
+    prices = ipc.DatedParquetDataset.open(tmp_path, "prices")
     assert prices.read_data().sort_values("Date").Close.tolist() == [
         11,
         21,

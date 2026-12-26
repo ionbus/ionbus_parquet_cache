@@ -10,12 +10,16 @@ from unittest import mock
 import pyarrow as pa
 import pytest
 
-from ionbus_parquet_cache.cache_registry import CacheRegistry
+from ionbus_parquet_cache.cache_registry import (
+    _LegacyCacheRegistry as CacheRegistry,
+)
 from ionbus_parquet_cache.dated_dataset import (
     SNAPSHOT_METADATA_PICKLE_PROTOCOL,
     SnapshotMetadata,
 )
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.non_dated_dataset import (
+    _LegacyNonDatedParquetDataset as NonDatedParquetDataset,
+)
 
 
 @pytest.fixture(autouse=True)

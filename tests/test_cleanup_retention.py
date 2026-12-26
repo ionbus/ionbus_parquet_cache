@@ -8,7 +8,9 @@ import pytest
 
 from ionbus_parquet_cache.cleanup_cache import cleanup_cache_main
 from ionbus_parquet_cache.data_source import DataSource
-from ionbus_parquet_cache.dated_dataset import DatedParquetDataset
+from ionbus_parquet_cache.dated_dataset import (
+    _LegacyDatedParquetDataset as DatedParquetDataset,
+)
 from ionbus_parquet_cache.exceptions import SnapshotNotFoundError
 from ionbus_parquet_cache.partition import PartitionSpec
 from ionbus_parquet_cache.sync_cache import sync_cache_main
@@ -107,7 +109,9 @@ def test_missing_shared_file_fails_read(cache: Path) -> None:
 
 
 def test_leftover_metadata_ignored(cache: Path, tmp_path: Path) -> None:
-    from ionbus_parquet_cache.cache_registry import CacheRegistry
+    from ionbus_parquet_cache.cache_registry import (
+        _LegacyCacheRegistry as CacheRegistry,
+    )
     from ionbus_parquet_cache.update_datasets import (
         _discover_datasets_from_disk,
     )

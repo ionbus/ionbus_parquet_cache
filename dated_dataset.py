@@ -2,23 +2,25 @@
 DatedParquetDataset - date-partitioned parquet datasets with snapshot metadata.
 
 DPDs store data partitioned by date (and optionally additional columns).
-Metadata is stored in `_meta_data/` as pickled snapshot files.
+Each published snapshot has a Parquet manifest and an optional JSON sidecar.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import gzip
+import os
 import pickle
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
 import pandas as pd
 import polars as pl
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.dataset as pds
 import pyarrow.fs as pafs
 from ionbus_utils.date_utils import to_date
@@ -39,7 +41,16 @@ from ionbus_parquet_cache.exceptions import (
     ValidationError,
 )
 from ionbus_parquet_cache.layout_guard import check_dataset
-from ionbus_parquet_cache.parquet_dataset_base import ParquetDataset
+from ionbus_parquet_cache.local_snapshots import (
+    _store,
+    check_snapshot_order,
+    to_pandas,
+)
+from ionbus_parquet_cache.parquet_dataset_base import (
+    ParquetDataset,
+    _config,
+    _LocalDataset,
+)
 from ionbus_parquet_cache.partition import (
     DATE_PARTITION_GRANULARITIES,
     PartitionSpec,
@@ -53,14 +64,24 @@ from ionbus_parquet_cache.snapshot import (
 )
 from ionbus_parquet_cache.snapshot_history import (
     CacheHistoryEntry,
+    DateRange,
     SnapshotLineage,
     SnapshotProvenanceRef,
+)
+from ionbus_parquet_cache.snapshot_manifest import (
+    Manifest,
+    local_path,
+    normalize_date,
+)
+from ionbus_parquet_cache.snapshot_metadata import (
+    SnapshotMetadata as BaseSnapshotMetadata,
 )
 from ionbus_parquet_cache.update_pipeline import (
     UpdatePlan,
     build_update_plan,
     compute_update_window,
     execute_update,
+    validate_schema,
 )
 
 SNAPSHOT_METADATA_PICKLE_PROTOCOL = 4
@@ -234,36 +255,8 @@ class FileMetadata:
         )
 
 
-@dataclass
-class SnapshotMetadata:
-    """
-    Metadata for a DPD snapshot.
-
-    Stored as a pickled file in `_meta_data/` directory.
-
-    Attributes:
-        name: Dataset name.
-        suffix: Snapshot suffix (base-36 timestamp).
-        schema: PyArrow schema of the data.
-        files: List of FileMetadata objects for each parquet file.
-        cache_start_date: Earliest date in the cache.
-        cache_end_date: Latest date in the cache.
-        partition_values: Dict of partition column -> distinct values.
-        lineage: How this snapshot was produced.
-        provenance: Optional reference to an external provenance sidecar.
-        yaml_config: Full YAML configuration at time of snapshot.
-    """
-
-    name: str
-    suffix: str
-    schema: pa.Schema
-    files: list[FileMetadata]
-    yaml_config: dict[str, Any]  # Full YAML configuration
-    cache_start_date: dt.date | None = None
-    cache_end_date: dt.date | None = None
-    partition_values: dict[str, list[Any]] = field(default_factory=dict)
-    lineage: SnapshotLineage | None = None
-    provenance: SnapshotProvenanceRef | None = None
+class SnapshotMetadata(BaseSnapshotMetadata):
+    """Keep the original class path for trusted 1.x pickle conversion."""
 
     def _normalize_legacy_state(self) -> None:
         """Fill fields missing from older pickles and drop retired state."""
@@ -297,7 +290,7 @@ class SnapshotMetadata:
         return metadata
 
 
-class DatedParquetDataset(ParquetDataset):
+class _LegacyDatedParquetDataset(ParquetDataset):
     """
     Date-partitioned parquet dataset with snapshot metadata.
 
@@ -1653,3 +1646,226 @@ class DatedParquetDataset(ParquetDataset):
             return row_expr & existing_filters
         # Assume it's a list of tuples
         return new_filters + list(existing_filters)
+
+
+def _lineage(value: dict | None) -> SnapshotLineage | None:
+    if value is None:
+        return None
+    data = dict(value)
+    if data.get("requested_date_range"):
+        data["requested_date_range"] = DateRange(
+            **data["requested_date_range"]
+        )
+    for key in ("added_date_ranges", "rewritten_date_ranges"):
+        data[key] = [DateRange(**v) for v in data.get(key, [])]
+    return SnapshotLineage(**data)
+
+
+def _metadata_from_manifest(manifest: Manifest) -> BaseSnapshotMetadata:
+    h = manifest.header
+    files = [FileMetadata(**row) for row in manifest.inventory.to_pylist()]
+    partitions = {}
+    for col in h["partition_columns"]:
+        values = {f.partition_values[col] for f in files}
+        partitions[col] = sorted(values, key=lambda x: (x is None, x))
+    ref = h.get("provenance")
+    return BaseSnapshotMetadata(
+        name=h["name"],
+        suffix=h["suffix"],
+        schema=manifest.schema,
+        files=files,
+        yaml_config=_config(h),
+        partition_values=partitions,
+        cache_start_date=(
+            dt.date.fromisoformat(h["cache_start_date"])
+            if h["cache_start_date"]
+            else None
+        ),
+        cache_end_date=(
+            dt.date.fromisoformat(h["cache_end_date"])
+            if h["cache_end_date"]
+            else None
+        ),
+        lineage=_lineage(h.get("lineage")),
+        provenance=(
+            SnapshotProvenanceRef(
+                ref["path"], ref["checksum"], ref["size_bytes"]
+            )
+            if ref
+            else None
+        ),
+    )
+
+
+class DatedParquetDataset(_LocalDataset, _LegacyDatedParquetDataset):
+    """Use the existing chunk planner and merge rules with v2 publication."""
+
+    date_col: str = "Date"
+
+    @classmethod
+    def open(cls, cache_dir, name, *, snapshot=None, ignore_latest=False):
+        manifest = _store(cache_dir, name, "dated").open(
+            snapshot, ignore_latest=ignore_latest
+        )
+        dataset = cls._from_config(cache_dir, name, _config(manifest.header))
+        dataset._pin(manifest)
+        return dataset
+
+    @classmethod
+    def _from_config(cls, cache_dir, name, settings):
+        return dpd_from_metadata_config(
+            cache_dir, name, settings, dataset_cls=cls
+        )
+
+    def _pin(self, manifest: Manifest) -> None:
+        h = manifest.header
+        for key in (
+            "date_col",
+            "date_partition",
+            "partition_columns",
+            "instrument_column",
+            "num_instrument_buckets",
+        ):
+            if getattr(self, key) != h.get(key):
+                raise ValidationError(f"{key} mismatch for {self.name}")
+        metadata = _metadata_from_manifest(manifest)
+        super()._pin(manifest)
+        self._metadata = metadata
+
+    def _load_metadata_for_snapshot(
+        self, suffix: str
+    ) -> BaseSnapshotMetadata:
+        if self._metadata is not None and suffix == self._metadata.suffix:
+            return self._metadata
+        return _metadata_from_manifest(self._selected(suffix))
+
+    def _load_metadata(self) -> BaseSnapshotMetadata:
+        self._selected()
+        assert self._metadata is not None
+        return self._metadata
+
+    def _default_yaml_config(self):
+        if self._metadata is not None:
+            return dict(self._metadata.yaml_config)
+        return super()._default_yaml_config()
+
+    def _check_write_layout(self) -> None:
+        self._store.check_layout()
+
+    def create_source_from_metadata(self):
+        self._store.check_layout()
+        return super().create_source_from_metadata()
+
+    def create_cleaner_from_metadata(self):
+        self._store.check_layout()
+        return super().create_cleaner_from_metadata()
+
+    def update(self, source, *args, **kwargs):
+        self._before_write()
+        if self._metadata:
+            root = self._store.root
+            # Never silently drop a reused file during consolidation.
+            for file in self._metadata.files:
+                if not local_path(root, file.path).is_file():
+                    raise SnapshotNotFoundError(
+                        f"Missing data file {file.path}"
+                    )
+        return super().update(source, *args, **kwargs)
+
+    def _partition_filename(self, file_base: str, suffix: str) -> str:
+        # The directory already identifies the partition.
+        return f"{suffix}.parquet"
+
+    def _validate_update_plan(self, plan: UpdatePlan) -> None:
+        check_snapshot_order(self.current_suffix, plan.suffix)
+        root = self._store.root
+        seen = set()
+        for group in plan.groups.values():
+            assert group.final_path is not None
+            for path in [group.final_path, *group.temp_files]:
+                local_path(root, path.relative_to(root).as_posix())
+                if path in seen or os.path.lexists(path):
+                    raise SnapshotPublishError(f"Refusing to replace {path}")
+                seen.add(path)
+
+    def _prepare_update_table(
+        self, table: pa.Table, spec: PartitionSpec
+    ) -> pa.Table:
+        if self.date_col not in table.column_names:
+            raise ValidationError(f"Missing date column {self.date_col}")
+        table = normalize_date(table, self.date_col)
+        if self.date_partition == "day":
+            day = dt.date.fromisoformat(spec.partition_values[self.date_col])
+            values = table[self.date_col]
+            if values.null_count or pc.any(pc.not_equal(values, day)).as_py():
+                raise ValidationError(
+                    f"{self.date_col} does not match day {day}"
+                )
+        if self._metadata:
+            validate_schema(table.schema, self._metadata.schema, self.name)
+        return table
+
+    def _publish_update(self, *, provenance_payload, **kwargs):
+        return self._publish_snapshot(provenance=provenance_payload, **kwargs)
+
+    def _build_manifest(
+        self,
+        files,
+        schema,
+        cache_start_date=None,
+        cache_end_date=None,
+        partition_values=None,
+        yaml_config=None,
+        lineage=None,
+        suffix=None,
+    ):
+        config = dict(yaml_config or {})
+        config.update(dpd_config_for_metadata(self, config))
+        if config.get("lock_dir") is not None:
+            config["lock_dir"] = str(config["lock_dir"])
+        fields = []
+        for col in self.partition_columns:
+            values = [f.partition_values[col] for f in files]
+            dtype = pa.array(values).type
+            if pa.types.is_null(dtype):
+                dtype = pa.string()
+            fields.append(pa.field(col, dtype))
+        return Manifest.build(
+            name=self.name,
+            kind="dated",
+            suffix=suffix or generate_snapshot_suffix(),
+            schema=schema,
+            partitions=pa.schema(fields),
+            files=[
+                {**asdict(file), "path": Path(file.path).as_posix()}
+                for file in files
+            ],
+            date_col=self.date_col,
+            date_partition=self.date_partition,
+            instrument_column=self.instrument_column,
+            num_instrument_buckets=self.num_instrument_buckets,
+            cache_start_date=cache_start_date,
+            cache_end_date=cache_end_date,
+            yaml_config=config,
+            lineage=asdict(lineage) if lineage else None,
+        )
+
+    def _publish_snapshot(self, *, provenance=None, **kwargs):
+        manifest = self._build_manifest(**kwargs)
+        self._pin(self._store.publish(manifest, provenance=provenance))
+        return self.current_suffix
+
+    def read_data(
+        self,
+        start_date=None,
+        end_date=None,
+        filters=None,
+        columns=None,
+        snapshot=None,
+        instruments=None,
+    ):
+        filters = self._build_instrument_filters(instruments, filters)
+        table = self.to_table(
+            start_date, end_date, filters, columns, snapshot
+        )
+        return to_pandas(table, self.date_col)

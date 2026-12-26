@@ -13,14 +13,18 @@ from tempfile import TemporaryDirectory
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ionbus_parquet_cache import snapshot_json, v2
+from ionbus_parquet_cache import snapshot_json
 from ionbus_parquet_cache.dated_dataset import (
     DatedParquetDataset,
     FileMetadata,
     SnapshotMetadata,
+    _LegacyDatedParquetDataset,
 )
 from ionbus_parquet_cache.exceptions import ValidationError
-from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
+from ionbus_parquet_cache.non_dated_dataset import (
+    NonDatedParquetDataset,
+    _LegacyNonDatedParquetDataset,
+)
 from ionbus_parquet_cache.snapshot import dpd_metadata_suffix
 from ionbus_parquet_cache.snapshot_manifest import (
     file_reference,
@@ -75,9 +79,7 @@ def _dated_metadata(root: Path, dest: Path, name: str, suffix: str):
         suffix,
     ):
         raise ValidationError(f"Invalid legacy metadata {meta_path}")
-    dataset = v2.DatedParquetDataset._from_config(
-        dest, name, meta.yaml_config
-    )
+    dataset = DatedParquetDataset._from_config(dest, name, meta.yaml_config)
     for old in meta.files:
         old.path = old.path.replace("\\", "/")
         local_path(root / name, old.path)
@@ -101,7 +103,7 @@ def _dated_metadata(root: Path, dest: Path, name: str, suffix: str):
 
 
 def _convert_dated(root: Path, dest: Path, name: str, ids: list[str]) -> None:
-    legacy = DatedParquetDataset(cache_dir=root, name=name)
+    legacy = _LegacyDatedParquetDataset(cache_dir=root, name=name)
     copied = {}
     for suffix in ids:
         dataset, provenance, metadata = _dated_metadata(
@@ -142,7 +144,7 @@ def _convert_dated(root: Path, dest: Path, name: str, ids: list[str]) -> None:
             provenance=legacy._read_provenance(provenance),
             **metadata,
         )
-        reopened = v2.DatedParquetDataset.open(dest, name)
+        reopened = DatedParquetDataset.open(dest, name)
         if reopened.pyarrow_dataset().count_rows() != count:
             raise ValidationError(
                 f"Row count mismatch for {name} at {suffix}"
@@ -153,8 +155,8 @@ def _convert_dated(root: Path, dest: Path, name: str, ids: list[str]) -> None:
 def _convert_non_dated(
     root: Path, dest: Path, name: str, snapshots: dict
 ) -> None:
-    legacy = NonDatedParquetDataset(cache_dir=root, name=name)
-    dataset = v2.NonDatedParquetDataset(cache_dir=dest, name=name)
+    legacy = _LegacyNonDatedParquetDataset(cache_dir=root, name=name)
+    dataset = NonDatedParquetDataset(cache_dir=dest, name=name)
     for suffix, path in snapshots.items():
         sidecar = legacy._load_info_sidecar_payload(suffix)
         dataset._import_with_id(
@@ -252,8 +254,8 @@ def _preflight(
     # snapshot and fail the entire preflight before any files are copied.
     problems = []
     for kind, groups, cls in (
-        ("dated", dated, DatedParquetDataset),
-        ("non-dated", non_dated, NonDatedParquetDataset),
+        ("dated", dated, _LegacyDatedParquetDataset),
+        ("non-dated", non_dated, _LegacyNonDatedParquetDataset),
     ):
         for name, snapshots in groups.items():
             legacy = cls(cache_dir=root, name=name)

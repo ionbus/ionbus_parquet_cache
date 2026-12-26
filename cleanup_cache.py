@@ -20,6 +20,7 @@ from ionbus_utils.logging_utils import logger
 from ionbus_parquet_cache.dated_dataset import (
     FileMetadata,
     SnapshotMetadata,
+    _LegacyDatedParquetDataset,
     dpd_from_metadata_config,
 )
 from ionbus_parquet_cache.layout_guard import check_legacy_cache
@@ -402,6 +403,7 @@ def _run_trim(
                 cache_path,
                 name,
                 metadata.yaml_config,
+                dataset_cls=_LegacyDatedParquetDataset,
             )
             dpd.current_suffix = metadata.suffix
             dpd._metadata = metadata
