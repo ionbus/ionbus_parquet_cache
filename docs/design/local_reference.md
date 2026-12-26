@@ -91,6 +91,7 @@ directories. Review their contents before sharing.
 ```bash
 python -m ionbus_parquet_cache.convert_cache /data/cache-v1 /data/cache-v2 --dry-run
 python -m ionbus_parquet_cache.convert_cache /data/cache-v1 /data/cache-v2
+python -m ionbus_parquet_cache.convert_cache /data/cache-v1 /data/prices-v2 --dataset Daily_prices Quotes --all-snapshots
 ```
 
 By default only the newest snapshot of each dataset is converted. Add
@@ -98,6 +99,23 @@ By default only the newest snapshot of each dataset is converted. Add
 preserves snapshot IDs and reuses shared files. It cannot reconstruct rows
 lost by an earlier update or remove historical duplicates. Validate the
 result on a copy before switching applications.
+
+Use `--dataset` with one or more exact names to limit conversion. A name
+selects both dated and non-dated datasets when both exist. Unknown names
+stop conversion. The cache-wide `yaml/` and `code/` directories are
+included even for a partial conversion.
+
+Both modes check all selected snapshot metadata and provenance before
+copying data. The error report identifies the dataset kind, name, snapshot
+ID and affected fields. Fix unsupported values in a trusted working copy
+or narrow the selection. Keep the source stable during conversion because
+the converter rereads metadata one snapshot at a time to bound memory.
+
+Data files requiring physical date conversion are rewritten with Zstd
+compression, even if the source used Snappy. Conversion processes one
+source row group at a time and preserves its boundaries up to PyArrow's
+writer limit. Allow memory for the largest decoded row group. Other
+data files are copied byte for byte.
 
 ## Low-level storage
 

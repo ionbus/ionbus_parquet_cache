@@ -386,7 +386,12 @@ class ParquetDataset(PDYaml, ABC):
 
         Returns an empty dict when the snapshot has no provenance sidecar.
         """
-        provenance = self._load_provenance_ref(snapshot)
+        return self._read_provenance(self._load_provenance_ref(snapshot))
+
+    def _read_provenance(
+        self, provenance: SnapshotProvenanceRef | None
+    ) -> dict[str, Any]:
+        """Read a resolved reference without loading the snapshot a second time."""
         if provenance is None:
             return {}
 

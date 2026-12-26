@@ -330,7 +330,7 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
     def _publish_update(self, *, provenance_payload, **kwargs):
         return self._publish_snapshot(provenance=provenance_payload, **kwargs)
 
-    def _publish_snapshot(
+    def _build_manifest(
         self,
         files,
         schema,
@@ -339,7 +339,6 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
         partition_values=None,
         yaml_config=None,
         lineage=None,
-        provenance=None,
         suffix=None,
     ):
         config = dict(yaml_config or {})
@@ -353,7 +352,7 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
             if pa.types.is_null(dtype):
                 dtype = pa.string()
             fields.append(pa.field(col, dtype))
-        manifest = Manifest.build(
+        return Manifest.build(
             name=self.name,
             kind="dated",
             suffix=suffix or generate_snapshot_suffix(),
@@ -372,6 +371,9 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
             yaml_config=config,
             lineage=asdict(lineage) if lineage else None,
         )
+
+    def _publish_snapshot(self, *, provenance=None, **kwargs):
+        manifest = self._build_manifest(**kwargs)
         self._pin(self._store.publish(manifest, provenance=provenance))
         return self.current_suffix
 

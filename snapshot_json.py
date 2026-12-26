@@ -10,7 +10,7 @@ from typing import Any
 from ionbus_parquet_cache.exceptions import ValidationError
 
 
-def _encode(value: Any, path: str) -> Any:
+def _encode(value: Any, path: str, errors: list[str] | None = None) -> Any:
     kind = type(value)
     if value is None or kind in (bool, str, int):
         return value
@@ -21,27 +21,50 @@ def _encode(value: Any, path: str) -> Any:
     if kind is dt.date:
         return {"$date": value.isoformat()}
     if kind is list:
-        return [_encode(item, f"{path}[{i}]") for i, item in enumerate(value)]
+        return [
+            _encode(item, f"{path}[{i}]", errors)
+            for i, item in enumerate(value)
+        ]
     if kind is dict:
         tagged = False
         for key in value:
             if type(key) not in (str, int):
-                raise ValidationError(
-                    f"{path}: unsupported key type {type(key).__name__}"
-                )
+                message = f"{path}: unsupported key type {type(key).__name__}"
+                if errors is None:
+                    raise ValidationError(message)
+                errors.append(message)
+                continue
             if type(key) is int or key.startswith("$"):
                 tagged = True
-        items = {k: _encode(v, f"{path}[{k!r}]") for k, v in value.items()}
+        items = {
+            k: _encode(v, f"{path}[{k!r}]", errors) for k, v in value.items()
+        }
         if tagged:
             return {"$map": [[k, v] for k, v in items.items()]}
         return items
-    raise ValidationError(f"{path}: unsupported JSON value {kind.__name__}")
+    message = f"{path}: unsupported JSON value {kind.__name__}"
+    if errors is None:
+        raise ValidationError(message)
+    errors.append(message)
+
+
+def validation_errors(value: Any) -> list[str]:
+    """Report all unsupported fields in one pass for conversion previews."""
+    errors = []
+    encoded = _encode(value, "$", errors)
+    if not errors:
+        _serialize(encoded)
+    return errors
 
 
 def dumps(value: Any) -> bytes:
     """Encode supported values without coercing dictionary keys to text."""
+    return _serialize(_encode(value, "$"))
+
+
+def _serialize(encoded: Any) -> bytes:
     return json.dumps(
-        _encode(value, "$"),
+        encoded,
         allow_nan=False,
         ensure_ascii=False,
         separators=(",", ":"),

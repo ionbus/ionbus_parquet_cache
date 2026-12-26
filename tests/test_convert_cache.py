@@ -149,3 +149,97 @@ def test_bucketed_conversion_and_update(tmp_path, monkeypatch):
         "AAPL": 6,
         "MSFT": 6,
     }
+
+
+def test_timestamp_rewrite_preserves_row_groups(tmp_path):
+    from ionbus_parquet_cache.convert_cache import _convert_file
+
+    source = tmp_path / "source.parquet"
+    dest = tmp_path / "dest.parquet"
+    # Both the default batch size and the default writer group size are smaller.
+    sizes = [1_050_000, 83_000, 17]
+    table = pa.table(
+        {"Date": pa.repeat(pa.scalar(dt.datetime(2024, 1, 1)), max(sizes))}
+    )
+    with pq.ParquetWriter(
+        source, table.schema, compression="snappy"
+    ) as writer:
+        for size in sizes:
+            writer.write_table(table.slice(0, size), row_group_size=size)
+    assert _convert_file(source, dest, "Date") == sum(sizes)
+    with pq.ParquetFile(dest) as converted:
+        assert converted.schema_arrow.field("Date").type == pa.date32()
+        groups = [
+            converted.metadata.row_group(i)
+            for i in range(converted.num_row_groups)
+        ]
+        assert [g.num_rows for g in groups] == sizes
+        assert all(g.column(0).compression == "ZSTD" for g in groups)
+    copy = tmp_path / "copy.parquet"
+    _convert_file(dest, copy, "Date")
+    assert dest.read_bytes() == copy.read_bytes()
+
+
+def test_preflight_collects_all_errors_before_copy(tmp_path, monkeypatch):
+    from ionbus_parquet_cache import convert_cache
+    from ionbus_parquet_cache.dated_dataset import SnapshotMetadata
+
+    old = tmp_path / "old"
+    new = tmp_path / "new"
+    ids = iter(["1AAAAAA", "1AAAAAB", "1AAAAAC"])
+    monkeypatch.setattr(
+        "ionbus_parquet_cache.dated_dataset.generate_snapshot_suffix",
+        lambda: next(ids),
+    )
+    good = DatedParquetDataset(cache_dir=old, name="a_good")
+    good.update(Prices(good))
+    prices = DatedParquetDataset(cache_dir=old, name="prices")
+    prices.update(Prices(prices), end_date="2024-01-02")
+    prices.update(Prices(prices))
+    for path in (old / "prices/_meta_data").glob("*.pkl.gz"):
+        meta = SnapshotMetadata.from_pickle(path)
+        meta.yaml_config["source_init_args"] = {
+            "first": (1,),
+            "second": [{"key": {1}}],
+        }
+        meta.to_pickle(path)
+    src = tmp_path / "source.parquet"
+    pq.write_table(pa.table({"x": [1]}), src)
+    n = NonDatedParquetDataset(cache_dir=old, name="calendar")
+    suffix = n.import_snapshot(
+        src, info={"annotations": {"bad": (1,)}}, provenance={"also_bad": (2,)}
+    )
+    before = contents(old)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("started copying before completing metadata validation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(convert_cache, "_convert_file", forbidden)
+        patch.setattr(v2.NonDatedParquetDataset, "_import_with_id", forbidden)
+        for dry_run in (False, True):
+            with pytest.raises(ValidationError) as error:
+                convert_trusted_cache(
+                    old, new, all_snapshots=True, dry_run=dry_run
+                )
+            message = str(error.value)
+            for snapshot in ("1AAAAAB", "1AAAAAC"):
+                for field in ("first", "second"):
+                    assert any(
+                        f"dated prices [{snapshot}]" in line and field in line
+                        for line in message.splitlines()
+                    )
+            assert f"non-dated calendar [{suffix}]" in message
+            assert "['annotations']['bad']" in message
+            assert "['provenance']['also_bad']" in message
+            assert not new.exists()
+    assert contents(old) == before
+    with pytest.raises(ValidationError, match="missing"):
+        convert_trusted_cache(old, new, datasets=["a_good", "missing"])
+    assert not new.exists()
+    monkeypatch.setattr(
+        "sys.argv",
+        ["convert-cache", str(old), str(new), "--dataset", "a_good"],
+    )
+    convert_cache.main()
+    assert [p.name for p in new.iterdir()] == ["a_good"]

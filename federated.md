@@ -93,12 +93,16 @@ convert-cache /data/cache-v1 /data/cache-v2 --all-snapshots
 
 1. Use a trusted source and a new destination root. Leave the source intact
    for rollback. By default convert the current snapshot of each dataset.
-   Use `--all-snapshots` for all retained history. Preserve IDs and lineage,
+   Use `--dataset` to select names and `--all-snapshots` for retained history.
+   Preserve IDs and lineage,
    including references to history outside the selection.
-2. Read the legacy metadata, normalize paths and partition keys, and copy
-   shared data files once. Inspect non-dated data files for missing schemas,
-   partition values, sizes and checksums. Preview captured configuration and
-   provenance before publishing. Report unsupported values by field.
+2. Check metadata and provenance across the selection before copying data.
+   Report unsupported fields together with the dataset kind, name and
+   snapshot ID. Normalize paths and partition keys and copy shared files
+   once. Preserve source row groups up to the writer limit and use Zstd
+   when rewriting physical dates. Copy other files unchanged. Inspect
+   non-dated data files for missing schemas, partition values, sizes and
+   checksums. Preview captured configuration and provenance before publishing.
 3. Generate manifests and `latest` in staging. Verify row counts, schemas,
    partition values and sample reads against the source. Allow only the
    documented normalization of the designated date column when comparing
