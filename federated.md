@@ -92,6 +92,12 @@ the dataset's Parquet manifest and then `latest`.
 
 ## Converting a trusted 1.x cache
 
+Require at least `1.8.2.0` for 1.x tools used alongside v2 during migration.
+That release includes the layout guards. The stricter YAML key checks
+begin in v2. Quote text keys that YAML would interpret as booleans,
+nulls, dates or decimals. For example, use `{"NO": Norway}` to preserve
+the country code. See the [local migration notes](docs/design/local_reference.md#convert-a-trusted-local-1x-cache).
+
 Version 2 readers, writers, sync and maintenance commands never load pickles,
 including provenance. Keep the legacy decoder isolated in the converter.
 

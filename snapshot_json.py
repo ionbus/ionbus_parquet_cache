@@ -130,8 +130,17 @@ def load_yaml_metadata(text: str | TextIO) -> Any:
             for key_node, _ in node.value:
                 key = self.construct_object(key_node, deep=deep)
                 if type(key) not in (int, str):
+                    hint = "Use a string or integer key."
+                    if isinstance(key_node, yaml.ScalarNode):
+                        quoted = json.dumps(
+                            key_node.value, ensure_ascii=False
+                        )
+                        hint += (
+                            f" Quote the key as {quoted} to keep it as text."
+                        )
                     raise ValidationError(
-                        f"Unsupported YAML key {key!r} at {key_node.start_mark}"
+                        f"Unsupported YAML key ({type(key).__name__}). "
+                        f"{hint}\n{key_node.start_mark}"
                     )
             return super().construct_mapping(node, deep=deep)
 

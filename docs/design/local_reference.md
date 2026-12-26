@@ -81,6 +81,17 @@ directories. The v2 writer refuses legacy datasets and replicas.
 
 ## Convert a trusted local 1.x cache
 
+**Use 1.8.2.0 as the minimum version for any 1.x tools still in use
+during migration.** It includes guards that stop legacy cleanup and
+writers from modifying v2 datasets. Keep the two cache roots separate.
+
+Version 2 accepts only text and integer YAML mapping keys. Quote keys
+such as `"NO"`, `"on"`, `"yes"`, `"off"`, `"2024-01-01"` and `"1.50"`
+to preserve their spelling. For example, write `{"NO": Norway}` because
+the YAML parser interprets unquoted `NO` as false. Integer keys may
+remain unquoted. This rule applies to keys, so boolean and date values
+can stay as they are.
+
 **Only use a trusted source.** Both preview and conversion load legacy
 pickles, which can execute Python code. The preview builds a temporary
 copy, so allow enough free space. It prints metadata and provenance that

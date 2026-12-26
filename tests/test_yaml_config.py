@@ -1139,6 +1139,25 @@ def test_yaml_key_collision_reports_file(temp_cache, flags):
     assert "line 4" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "key", ["NO", "on", "yes", "off", "2024-01-01", "1.50", "null"]
+)
+def test_yaml_error_suggests_original_key_as_text(temp_cache, key):
+    path = temp_cache / "yaml" / "labels.yaml"
+    config = (
+        "datasets:\n  prices:\n    source_class_name: TestSource\n"
+        "    annotations:\n      labels:\n        "
+    )
+    path.write_text(f"{config}{key}: sample\n")
+    with pytest.raises(ConfigurationError) as caught:
+        load_yaml_file(path, temp_cache)
+    assert f'Quote the key as "{key}"' in str(caught.value)
+    assert "line 6" in str(caught.value)
+    path.write_text(f'{config}"{key}": sample\n')
+    loaded = load_yaml_file(path, temp_cache)["prices"]
+    assert loaded.annotations == {"labels": {key: "sample"}}
+
+
 def test_yaml_merged_annotation_keys(temp_cache):
     path = temp_cache / "yaml" / "flags.yaml"
     path.write_text(
