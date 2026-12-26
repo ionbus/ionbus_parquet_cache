@@ -270,3 +270,49 @@ def test_same_second_update_and_import(tmp_path, monkeypatch):
     with pytest.raises(SnapshotPublishError, match=f"{first}.*same second"):
         calendar.import_snapshot(src)
     assert calendar.read_data().x.tolist() == [1]
+
+
+@pytest.mark.parametrize("dated", [True, False])
+def test_rename_preserves_creation_names_and_snapshot_bytes(tmp_path, dated):
+    original, renamed = "prices", "US_prices"
+    cls = DatedParquetDataset if dated else NonDatedParquetDataset
+    dataset = cls(cache_dir=tmp_path, name=original)
+    src = tmp_path / "external.parquet"
+    if dated:
+        first = dataset.update(Prices(dataset), end_date="2024-01-02")
+    else:
+        pq.write_table(pa.table({"price": [1, 2]}), src)
+        first = dataset.import_snapshot(src, provenance={"origin": "test"})
+    root = dataset._store.root
+    before = {
+        path.relative_to(root): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    assert (root / "_meta_data" / f"{first}.parquet").is_file()
+    assert (root / "_provenance" / f"{first}.json").is_file()
+    if dated:
+        assert len(list(root.rglob(f"Date=*/{first}.parquet"))) == 2
+    else:
+        assert (root / "_data" / first / "data.parquet").is_file()
+    provenance = dataset.read_provenance()
+    moved = root.rename(root.with_name(renamed))
+    registry = CacheRegistry()
+    registry.add_cache("local", tmp_path)
+    local = registry.get_dataset(f"local:{renamed}")
+    assert local.name == renamed
+    assert local._store.open().header["name"] == original
+    assert local.read_provenance() == provenance
+    assert len(local.read_data()) == 2
+    if dated:
+        second = local.update(Prices(local))
+        assert len(local.read_data()) == 3
+    else:
+        second = local.import_snapshot(src)
+    assert local._store.open(second).header["name"] == renamed
+    assert local._store.open(first).header["name"] == original
+    assert len(local.read_data(snapshot=first)) == 2
+    assert local.read_provenance(first) == provenance
+    for path, data in before.items():
+        if path.name != "latest":
+            assert (moved / path).read_bytes() == data

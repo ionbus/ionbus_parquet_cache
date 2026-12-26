@@ -228,7 +228,9 @@ def build_update_plan(
             for col in sorted(group.partition_values.keys())
         ]
         file_base = "_".join(name_parts) if name_parts else dataset.name
-        group.final_path = partition_dir / f"{file_base}_{suffix}.parquet"
+        group.final_path = partition_dir / dataset._partition_filename(
+            file_base, suffix
+        )
 
         # Assign temp files with chunk numbers
         for i, spec in enumerate(group.specs):

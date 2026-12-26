@@ -305,6 +305,10 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
                     )
         return super().update(source, *args, **kwargs)
 
+    def _partition_filename(self, file_base: str, suffix: str) -> str:
+        # The directory already identifies the partition.
+        return f"{suffix}.parquet"
+
     def _validate_update_plan(self, plan: UpdatePlan) -> None:
         check_snapshot_order(self.current_suffix, plan.suffix)
         root = self._store.root
@@ -469,7 +473,7 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
                 relative = (
                     path.relative_to(source)
                     if directory
-                    else Path(f"{self.name}.parquet")
+                    else Path("data.parquet")
                 )
                 dest = local_path(staged, relative.as_posix())
                 dest.parent.mkdir(parents=True, exist_ok=True)

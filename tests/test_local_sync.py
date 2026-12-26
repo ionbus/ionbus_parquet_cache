@@ -47,7 +47,7 @@ def test_pull_and_takeover(source, tmp_path):
     assert (dest / "code/source.py").exists() and (
         dest / "yaml/source.yaml"
     ).exists()
-    manifest = f"{NAME}/_meta_data/{NAME}_{LAST}.parquet"
+    manifest = f"{NAME}/_meta_data/{LAST}.parquet"
     assert (dest / manifest).read_bytes() == (source / manifest).read_bytes()
     assert not (dest / manifest.replace(LAST, FIRST)).exists()
     with pytest.raises(SnapshotPublishError):
@@ -304,12 +304,12 @@ def test_relocation_validates_before_writing(source, tmp_path, reason):
     if reason == "missing":
         (new / "non-dated/calendar").rename(new / "other")
     elif reason == "disjoint":
-        (dest / NAME / "_meta_data" / f"{NAME}_{FIRST}.parquet").unlink()
-        (new / NAME / "_meta_data" / f"{NAME}_{LAST}.parquet").unlink()
+        (dest / NAME / "_meta_data" / f"{FIRST}.parquet").unlink()
+        (new / NAME / "_meta_data" / f"{LAST}.parquet").unlink()
         (new / NAME / "latest").write_text(FIRST)
     elif reason == "conflict":
         # The latest snapshot still matches, but an older shared ID diverged.
-        (new / NAME / "_meta_data" / f"{NAME}_{FIRST}.parquet").write_bytes(
+        (new / NAME / "_meta_data" / f"{FIRST}.parquet").write_bytes(
             b"changed"
         )
     else:

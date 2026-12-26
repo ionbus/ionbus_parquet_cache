@@ -99,7 +99,7 @@ def store(tmp_path):
 
 
 def daily(store, suffix=FIRST, **kwargs):
-    path = f"Date={DAY}/prices_{suffix}.parquet"
+    path = f"Date={DAY}/{suffix}.parquet"
     target = store.root / path
     target.parent.mkdir(exist_ok=True, parents=True)
     table = pa.table({"Date": [DAY], "settle": [DAY], "value": [17]})
@@ -261,7 +261,7 @@ def test_non_dated(store):
         {"format_version": "2.0"},
         {"kind": "non-dated"},
         {"suffix": SECOND},
-        {"name": "other"},
+        {"name": "../other"},
         {"partition_columns": []},
         {"schema_ipc_base64": "?"},
         {"num_instrument_buckets": 1},
@@ -271,7 +271,7 @@ def test_non_dated(store):
 def test_reject_mismatched_footer(store, change):
     manifest = daily(store)
     store.publish(manifest)
-    path = store.root / "_meta_data" / f"prices_{FIRST}.parquet"
+    path = store.root / "_meta_data" / f"{FIRST}.parquet"
     table = manifest.inventory.replace_schema_metadata(
         {b"snapshot": snapshot_json.dumps({**manifest.header, **change})}
     )
@@ -395,3 +395,17 @@ def test_snapshot_order_diagnostics(store):
     ):
         store.publish(daily(store, FIRST))
     assert store.latest() == SECOND
+
+
+def test_recovery_only_considers_id_only_manifests(store):
+    store.publish(daily(store))
+    (store.root / "latest").unlink()
+    for name in (
+        f"prices_{SECOND}.parquet",
+        f"{SECOND}_trimmed.parquet",
+        f"{SECOND}.parquet.tmp",
+        f"{SECOND.lower()}.parquet",
+    ):
+        (store.root / "_meta_data" / name).touch()
+    assert list(store._ids()) == [FIRST]
+    assert store.repair_latest() == FIRST

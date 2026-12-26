@@ -77,9 +77,7 @@ class LocalSnapshots:
 
     def _manifest_path(self, suffix: str) -> Path:
         validate_identity(self.name, self.kind, suffix)
-        return local_path(
-            self.root, f"_meta_data/{self.name}_{suffix}.parquet"
-        )
+        return local_path(self.root, f"_meta_data/{suffix}.parquet")
 
     def latest(self) -> str:
         try:
@@ -94,9 +92,7 @@ class LocalSnapshots:
         return raw[:7].decode("ascii")
 
     def _ids(self) -> Iterator[str]:
-        pattern = re.compile(
-            re.escape(self.name) + r"_([0-9A-Z]{7})\.parquet"
-        )
+        pattern = re.compile(r"([0-9A-Z]{7})\.parquet")
         directory = local_path(self.root, "_meta_data")
         if directory.is_dir():
             for path in directory.iterdir():
@@ -207,7 +203,7 @@ class LocalSnapshots:
         if provenance is not None and not isinstance(provenance, dict):
             raise ValidationError("Expected a provenance dictionary")
         if provenance:
-            relative = f"_provenance/{self.name}_{suffix}.json"
+            relative = f"_provenance/{suffix}.json"
             with staged_file(local_path(self.root, relative)) as staged:
                 staged.write_bytes(snapshot_json.dumps(provenance))
             ref = dict(file_reference(self.root, relative), format="json")

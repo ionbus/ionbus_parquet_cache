@@ -16,7 +16,7 @@ def _version(name: str, parts: tuple[str, ...], non_dated: bool) -> int:
         return 2
     prefix = re.escape(name) + r"_[0-9A-Z]{7}"
     if len(parts) == 2 and parts[0] == "_meta_data":
-        if re.fullmatch(prefix + r"\.parquet", parts[1]):
+        if re.fullmatch(r"(?:.+_)?[0-9A-Z]{7}\.parquet", parts[1]):
             return 2
         if re.fullmatch(prefix + r"(?:_trimmed)?\.pkl\.gz", parts[1]):
             return 1

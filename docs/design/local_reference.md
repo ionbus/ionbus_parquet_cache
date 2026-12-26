@@ -3,8 +3,9 @@
 Use `ionbus_parquet_cache.v2` for local RC1 datasets. The existing package
 root imports and maintenance tools still use the 1.x layout. Keep the two
 cache roots separate. The 1.x writers and maintenance tools in this tree
-stop when they see v2 markers. Older installations may still classify
-live v2 files as orphans. If a dataset contains both layouts, stop writers,
+recognize ID-only manifests even without `latest`. The released 1.8.2.0
+guard can miss these datasets when the pointer is absent. Older tools
+may classify live v2 files as orphans. If a dataset contains both layouts, stop writers,
 back it up and review both histories before restoring a known-good copy
 in a separate root.
 
@@ -27,6 +28,14 @@ The site has one DuckDB catalog and one cache named `market`. The first
 daily snapshot has one trading day. The second reuses that file and adds
 another day. The quotes dataset has monthly partitions split into instrument
 buckets. The calendar is a non-dated import.
+
+The current prices manifest is `market/Daily_prices/_meta_data/1H4DW01.parquet`.
+Its optional provenance is `market/Daily_prices/_provenance/1H4DW01.json`.
+The directory determines the local dataset name. Each manifest keeps the
+name used when that snapshot was published. Renaming a local dataset
+directory leaves historical files unchanged. Open the new name before
+updating and refresh any catalog listings that refer to the old path.
+Regenerate development fixtures created with name-prefixed manifests.
 
 ```python
 from pathlib import Path
@@ -82,8 +91,8 @@ directories. The v2 writer refuses legacy datasets and replicas.
 ## Convert a trusted local 1.x cache
 
 **Use 1.8.2.0 as the minimum version for any 1.x tools still in use
-during migration.** It includes guards that stop legacy cleanup and
-writers from modifying v2 datasets. Keep the two cache roots separate.
+during migration.** Its guard recognizes `latest` and name-prefixed
+manifests. Keep 1.x tools pointed exclusively at the old cache root.
 
 Version 2 accepts only text and integer YAML mapping keys. Quote keys
 such as `"NO"`, `"on"`, `"yes"`, `"off"`, `"2024-01-01"` and `"1.50"`

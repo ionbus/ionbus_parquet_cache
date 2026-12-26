@@ -893,6 +893,9 @@ class DatedParquetDataset(ParquetDataset):
         if not self.is_gcs:
             check_dataset(Path(self.dataset_dir))
 
+    def _partition_filename(self, file_base: str, suffix: str) -> str:
+        return f"{file_base}_{suffix}.parquet"
+
     def _validate_update_plan(self, plan: UpdatePlan) -> None:
         """Check destinations before writing even for direct pipeline callers."""
         self._check_write_layout()

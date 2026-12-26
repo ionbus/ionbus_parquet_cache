@@ -43,7 +43,7 @@ def test_legacy_commands_never_modify_v2(tmp_path):
     subset.write_text(
         f"source_cache: {old}\ndest_cache: {cache}\ndatasets:\n  p: {{dest_name: Daily_prices}}\n"
     )
-    raw = next(cache.rglob("calendar.parquet"))
+    raw = next(cache.rglob("data.parquet"))
     before = _contents(tmp_path)
     assert cleanup_cache_main([str(cache), "--find-orphans"]) == 1
     assert cleanup_cache_main([str(cache), "--keep-days", "1"]) == 1
@@ -67,7 +67,13 @@ def test_legacy_commands_never_modify_v2(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "marker", ["latest", "_meta_data/p_1AAAAAA.parquet", "_upstream.json"]
+    "marker",
+    [
+        "latest",
+        "_meta_data/p_1AAAAAA.parquet",
+        "_meta_data/1AAAAAA.parquet",
+        "_upstream.json",
+    ],
 )
 def test_legacy_writer_stops_before_lock_and_source(tmp_path, marker):
     path = tmp_path / "p" / marker
@@ -102,9 +108,7 @@ def test_gcs_layout_guard(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(
         gcs_utils,
         "gcs_find",
-        lambda _: [
-            f"{root}/non-dated/calendar/_meta_data/calendar_1AAAAAA.parquet"
-        ],
+        lambda _: [f"{root}/non-dated/calendar/_meta_data/1AAAAAA.parquet"],
     )
     paths = [str(tmp_path), root]
     if mode == "pull":
@@ -139,3 +143,16 @@ def test_shared_permissions_update_pull_and_conversion(tmp_path, mask):
                     ), file
     finally:
         os.umask(saved)
+
+
+def test_legacy_cleanup_rejects_non_dated_id_only_manifest(tmp_path):
+    dataset = tmp_path / "non-dated/calendar"
+    meta = dataset / "_meta_data"
+    meta.mkdir(parents=True)
+    (meta / "1AAAAAA.parquet").touch()
+    data = dataset / "_data/1AAAAAA/data.parquet"
+    data.parent.mkdir(parents=True)
+    data.touch()
+    before = _contents(tmp_path)
+    assert cleanup_cache_main([str(tmp_path), "--find-orphans"]) == 1
+    assert _contents(tmp_path) == before

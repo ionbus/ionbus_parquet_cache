@@ -266,7 +266,7 @@ class Manifest:
                     raise ValidationError("Invalid instrument bucket")
         if h.get("provenance") is not None:
             ref = h["provenance"]
-            expected = f"_provenance/{h['name']}_{h['suffix']}.json"
+            expected = f"_provenance/{h['suffix']}.json"
             if (
                 not isinstance(ref, dict)
                 or _check_reference(ref) != expected
@@ -290,13 +290,12 @@ class Manifest:
             header = snapshot_json.loads(
                 (file.metadata.metadata or {}).get(b"snapshot", b"")
             )
-            if not isinstance(header, dict) or any(
-                header.get(key) != value
-                for key, value in (
-                    ("name", name),
-                    ("kind", kind),
-                    ("suffix", suffix),
-                )
+            # The header keeps the name at creation, even after a rename.
+            # validate() checks that name independently of the local one.
+            if (
+                not isinstance(header, dict)
+                or header.get("kind") != kind
+                or header.get("suffix") != suffix
             ):
                 raise ValidationError("Snapshot identity mismatch")
             try:

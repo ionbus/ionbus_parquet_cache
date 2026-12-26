@@ -55,7 +55,7 @@ def build_reference_cache(site: Path) -> None:
         files.append(
             _save(
                 prices,
-                f"Date={date}/prices_{suffix}.parquet",
+                f"Date={date}/{suffix}.parquet",
                 table,
                 Date=date.isoformat(),
             )
@@ -94,7 +94,7 @@ def build_reference_cache(site: Path) -> None:
         files.append(
             _save(
                 quotes,
-                f"{INSTRUMENT_BUCKET_COL}={bucket}/month=M2024-01/quotes_1H4DW00.parquet",
+                f"{INSTRUMENT_BUCKET_COL}={bucket}/month=M2024-01/1H4DW00.parquet",
                 table,
                 **{INSTRUMENT_BUCKET_COL: bucket, "month": "M2024-01"},
             )
@@ -126,7 +126,7 @@ def build_reference_cache(site: Path) -> None:
             suffix="1H4DW02",
             schema=table.schema,
             partitions=pa.schema([]),
-            files=[_save(calendar, "_data/1H4DW02/calendar.parquet", table)],
+            files=[_save(calendar, "_data/1H4DW02/data.parquet", table)],
         )
     )
 
