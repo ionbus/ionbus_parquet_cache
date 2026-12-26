@@ -2051,3 +2051,109 @@ class TestNoneFromGetData:
             end_date=dt.date(2024, 1, 31),
         )
         assert len(df) > 0
+
+
+class ReplacementSource(DataSource):
+    """Two legitimate rows per day, with a value that changes between pulls."""
+
+    value = 1
+
+    def available_dates(self) -> tuple[dt.date, dt.date]:
+        return dt.date(2024, 1, 1), dt.date(2024, 1, 3)
+
+    def get_data(self, partition_spec: PartitionSpec) -> pd.DataFrame:
+        dates = pd.date_range(
+            partition_spec.start_date, partition_spec.end_date
+        )
+        data = pd.DataFrame(
+            {"TradeDate": dates.repeat(2), "value": self.value}
+        )
+        if "symbol" in partition_spec.partition_values:
+            data["symbol"] = partition_spec.partition_values["symbol"]
+        return data
+
+
+@pytest.fixture
+def replacement_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = iter(["1AAAAAA", "1AAAAAB", "1AAAAAC"])
+    monkeypatch.setattr(
+        "ionbus_parquet_cache.dated_dataset.generate_snapshot_suffix",
+        lambda: next(ids),
+    )
+
+
+@pytest.mark.usefixtures("replacement_ids")
+@pytest.mark.parametrize("grain", ["day", "month"])
+@pytest.mark.parametrize("mode", ["explicit", "restate", "repull"])
+def test_repeated_update_replaces_only_requested_rows(
+    temp_cache: Path, grain: str, mode: str
+) -> None:
+    dataset = DatedParquetDataset(
+        cache_dir=temp_cache,
+        name="prices",
+        date_col="TradeDate",
+        date_partition=grain,
+        repull_n_days=1,
+    )
+    source = ReplacementSource(dataset)
+    original = dataset.update(source)
+    assert original is not None
+    middle = dt.date(2024, 1, 2)
+    for value in (99, 101):
+        source.value = value
+        if mode == "repull":
+            dataset.update(source)
+            expected = [1, 1, value]
+        else:
+            dataset.update(
+                source,
+                start_date=middle,
+                end_date=middle,
+                restate=mode == "restate",
+            )
+            expected = [1, value, 1]
+        rows = dataset.read_data().sort_values("TradeDate")
+        assert rows["value"].tolist() == [
+            x for x in expected for _ in range(2)
+        ]
+    assert dataset.read_data(snapshot=original)["value"].tolist() == [1] * 6
+
+
+@pytest.mark.usefixtures("replacement_ids")
+def test_daily_restate_keeps_other_instruments(temp_cache: Path) -> None:
+    dataset = DatedParquetDataset(
+        cache_dir=temp_cache,
+        name="prices",
+        date_col="TradeDate",
+        date_partition="day",
+        partition_columns=["symbol"],
+        instrument_column="symbol",
+    )
+    source = ReplacementSource(dataset)
+    day = dt.date(2024, 1, 2)
+    dataset.update(
+        source, start_date=day, end_date=day, instruments=["ES", "NQ"]
+    )
+    source.value = 99
+    dataset.update(
+        source, start_date=day, end_date=day, restate=True, instruments=["ES"]
+    )
+    rows = dataset.read_data()
+    assert rows[rows.symbol == "ES"]["value"].tolist() == [99, 99]
+    assert rows[rows.symbol == "NQ"]["value"].tolist() == [1, 1]
+
+
+@pytest.mark.usefixtures("replacement_ids")
+def test_daily_backfill_keeps_existing_days(temp_cache: Path) -> None:
+    dataset = DatedParquetDataset(
+        cache_dir=temp_cache,
+        name="prices",
+        date_col="TradeDate",
+        date_partition="day",
+    )
+    source = ReplacementSource(dataset)
+    dataset.update(source, start_date=dt.date(2024, 1, 2))
+    source.value = 99
+    dataset.update(source, start_date=dt.date(2024, 1, 1), backfill=True)
+    rows = dataset.read_data().sort_values("TradeDate")
+    assert rows["value"].tolist() == [99, 99, 1, 1, 1, 1]

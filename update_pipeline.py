@@ -866,6 +866,17 @@ def execute_update(
         updated_partition_keys: set[tuple] = set()
 
         for key, group in plan.groups.items():
+            # The day is part of the full partition key and is stripped from
+            # the stored rows. A matching file therefore contains exactly the
+            # day being replaced, with no other dates to merge back in.
+            daily = (
+                dataset.date_partition == "day"
+                and dataset.date_col in group.partition_values
+            )
+            existing_path = existing_files_by_partition.get(key)
+            if daily and backfill and existing_path is not None:
+                # Backfills preserve dates already present in the cache.
+                continue
             updated_partition_keys.add(key)
 
             # Read all new data chunks (only files that were actually written;
@@ -877,11 +888,7 @@ def execute_update(
                 continue  # Every spec in this group was skipped
             new_data = pa.concat_tables(tables)
 
-            # Check for existing partition data
-            partition_key = tuple(sorted(group.partition_values.items()))
-            existing_path = existing_files_by_partition.get(partition_key)
-
-            if existing_path and existing_path.exists():
+            if not daily and existing_path is not None:
                 existing_data = pq.read_table(existing_path)
                 existing_cols_to_drop = sorted(
                     set(group.partition_values)
