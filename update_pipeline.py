@@ -761,6 +761,7 @@ def execute_update(
         SnapshotPublishError: If publishing fails.
     """
     assert not dataset.is_gcs
+    dataset._validate_update_plan(plan)
     previous_metadata = dataset._metadata
     previous_suffix: str | None = (
         previous_metadata.suffix if previous_metadata is not None else None
@@ -825,7 +826,8 @@ def execute_update(
 
                 table = rel.to_arrow_table()
 
-            # Validate schema
+            # Normalize the storage representation before comparing schemas.
+            table = dataset._prepare_update_table(table, spec)
             merged_schema = validate_schema(
                 table.schema,
                 merged_schema,
@@ -1046,52 +1048,40 @@ def execute_update(
             f"{max_date}"
         )
 
-        provenance_ref = None
-        try:
-            provenance_payload = source.get_provenance(
-                plan.suffix,
-                previous_suffix,
+        provenance_payload = source.get_provenance(
+            plan.suffix,
+            previous_suffix,
+        )
+        if not isinstance(provenance_payload, dict):
+            raise ValidationError(
+                f"{source.__class__.__name__}.get_provenance() must "
+                f"return a dict, got {type(provenance_payload).__name__}"
             )
-            if not isinstance(provenance_payload, dict):
-                raise ValidationError(
-                    f"{source.__class__.__name__}.get_provenance() must "
-                    f"return a dict, got {type(provenance_payload).__name__}"
-                )
-            if provenance_payload:
-                provenance_ref = dataset._write_provenance_sidecar(
-                    plan.suffix,
-                    provenance_payload,
-                )
+        lineage = _build_snapshot_lineage(
+            dataset=dataset,
+            plan=plan,
+            previous_metadata=previous_metadata,
+            requested_start=update_start,
+            requested_end=update_end,
+            written_start=written_min_date,
+            written_end=written_max_date,
+            backfill=backfill,
+            restate=restate,
+            instruments=instruments,
+        )
 
-            lineage = _build_snapshot_lineage(
-                dataset=dataset,
-                plan=plan,
-                previous_metadata=previous_metadata,
-                requested_start=update_start,
-                requested_end=update_end,
-                written_start=written_min_date,
-                written_end=written_max_date,
-                backfill=backfill,
-                restate=restate,
-                instruments=instruments,
-            )
-
-            # Use plan.suffix so metadata matches the data file names.
-            dataset._publish_snapshot(
-                files=file_metadata_list,
-                schema=merged_schema or pa.schema([]),
-                cache_start_date=min_date,
-                cache_end_date=max_date,
-                partition_values=pv_dict,
-                yaml_config=yaml_config,
-                lineage=lineage,
-                provenance=provenance_ref,
-                suffix=plan.suffix,
-            )
-        except Exception:
-            dataset._delete_provenance_sidecar(provenance_ref)
-            raise
-
+        # Use plan.suffix so metadata matches the data file names.
+        dataset._publish_update(
+            files=file_metadata_list,
+            schema=merged_schema or pa.schema([]),
+            cache_start_date=min_date,
+            cache_end_date=max_date,
+            partition_values=pv_dict,
+            yaml_config=yaml_config,
+            lineage=lineage,
+            provenance_payload=provenance_payload,
+            suffix=plan.suffix,
+        )
         logger.info(f"Published snapshot {plan.suffix} for {dataset.name}")
 
         source.on_update_complete(plan.suffix, previous_suffix)

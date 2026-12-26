@@ -1,9 +1,9 @@
 # Local version 2 reference site
 
-The [generator](build_reference_cache.py) exercises the RC1 storage modules
-in isolation. The existing dataset APIs and command-line tools still use
-the 1.x layout. Keep this example in a separate directory and use the
-version 2 reader shown below.
+Use `ionbus_parquet_cache.v2` for local RC1 datasets. The existing package
+root imports and maintenance tools still use the 1.x layout. Keep the two
+cache roots separate. The [generator](build_reference_cache.py) creates a
+small example using the new storage modules.
 
 From the repository root, in a development environment with the package
 dependencies installed, run the following commands. The generator requires
@@ -40,6 +40,58 @@ print(prices.read_provenance(current))
 print(prices.read_data(prices.open("1H4DW00")))  # one trading day
 ```
 
+## Dataset and registry APIs
+
+```python
+from ionbus_parquet_cache.v2 import CacheRegistry, DatedParquetDataset
+
+registry = CacheRegistry()
+registry.add_cache("market", site / "market")
+print(registry.read_data("market:Quotes", instruments=["ES"]))
+print(registry.read_data("market:calendar"))
+
+daily = DatedParquetDataset.open(site / "market", "Daily_prices")
+print(daily.read_data(start_date="2024-01-03"))
+print(daily.get_annotations())
+print(daily.read_provenance())
+```
+
+Use the regular constructor for new datasets. Use `open()` on an existing
+dataset to restore its configuration. Reads stay pinned until `refresh()`.
+Call `is_update_available()` to check without changing the selection.
+Use `open(..., snapshot="1H4DW00")` to read a known manifest even if the
+pointer is missing. Explicit recovery with `open(..., ignore_latest=True)`
+leaves the pointer unchanged. A stale writer must refresh before updating.
+
+Dated updates accept a `DataSource` through `dataset.update(source)`.
+Calendar dates are Arrow `date32` for all partition granularities. Pandas
+keeps `.dt` access, although timestamp resolution can change. Only
+timezone-free midnight timestamps can be converted to calendar dates.
+Use `NonDatedParquetDataset.import_snapshot()` for Parquet files or Hive
+directories. The v2 writer refuses legacy datasets and replicas.
+
+## Convert a trusted local 1.x cache
+
+**Only use a trusted source.** Both preview and conversion load legacy
+pickles, which can execute Python code. The preview builds a temporary
+copy, so allow enough free space. It prints metadata and provenance that
+may include local configuration. The destination must be a new path
+outside the source. The converter includes existing `yaml/` and `code/`
+directories. Review their contents before sharing.
+
+```bash
+python -m ionbus_parquet_cache.convert_cache /data/cache-v1 /data/cache-v2 --dry-run
+python -m ionbus_parquet_cache.convert_cache /data/cache-v1 /data/cache-v2
+```
+
+By default only the newest snapshot of each dataset is converted. Add
+`--all-snapshots` to both commands for full retained history. Conversion
+preserves snapshot IDs and reuses shared files. It cannot reconstruct rows
+lost by an earlier update or remove historical duplicates. Validate the
+result on a copy before switching applications.
+
+## Low-level storage
+
 A manifest stays pinned to its ID. Call `open()` again to resolve the
 current pointer. An explicit ID bypasses the pointer. For recovery,
 `open(ignore_latest=True)` scans for the newest manifest without making
@@ -56,5 +108,5 @@ the pointer before resuming publication.
 Run the format and recovery tests independently with
 
 ```bash
-python -m pytest tests/test_local_snapshots.py tests/test_site_catalog.py -q
+python -m pytest tests/test_local_snapshots.py tests/test_site_catalog.py tests/test_v2_datasets.py tests/test_convert_cache.py -q
 ```

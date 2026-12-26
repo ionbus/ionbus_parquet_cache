@@ -41,6 +41,7 @@ from ionbus_parquet_cache.exceptions import (
 from ionbus_parquet_cache.parquet_dataset_base import ParquetDataset
 from ionbus_parquet_cache.partition import (
     DATE_PARTITION_GRANULARITIES,
+    PartitionSpec,
     date_partition_column_name,
 )
 from ionbus_parquet_cache.snapshot import (
@@ -55,6 +56,7 @@ from ionbus_parquet_cache.snapshot_history import (
     SnapshotProvenanceRef,
 )
 from ionbus_parquet_cache.update_pipeline import (
+    UpdatePlan,
     build_update_plan,
     compute_update_window,
     execute_update,
@@ -885,6 +887,32 @@ class DatedParquetDataset(ParquetDataset):
             suffix = metadata.lineage.base_snapshot
 
         return history
+
+    def _validate_update_plan(self, plan: UpdatePlan) -> None:
+        """Allow storage backends to check destinations before writing."""
+
+    def _prepare_update_table(
+        self, table: pa.Table, spec: PartitionSpec
+    ) -> pa.Table:
+        """Preserve source types for the original snapshot layout."""
+        return table
+
+    def _publish_update(
+        self, *, suffix: str, provenance_payload: dict[str, Any], **kwargs: Any
+    ) -> str:
+        """Publish a 1.x update and clean up any unpublished sidecar."""
+        ref = None
+        try:
+            if provenance_payload:
+                ref = self._write_provenance_sidecar(
+                    suffix, provenance_payload
+                )
+            return self._publish_snapshot(
+                suffix=suffix, provenance=ref, **kwargs
+            )
+        except Exception:
+            self._delete_provenance_sidecar(ref)
+            raise
 
     def _publish_snapshot(
         self,

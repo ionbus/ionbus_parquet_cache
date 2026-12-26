@@ -103,7 +103,7 @@ class LocalSnapshots:
             path, name=self.name, kind=self.kind, suffix=suffix
         )
 
-    def _check_writer(self) -> None:
+    def check_writer(self) -> None:
         if os.path.lexists(self.root / "_upstream.json"):
             raise SnapshotPublishError(f"{self.name} is an upstream replica")
         name = re.escape(self.name)
@@ -133,7 +133,7 @@ class LocalSnapshots:
             staged.write_bytes(suffix.encode("ascii"))
 
     def repair_latest(self) -> str:
-        self._check_writer()
+        self.check_writer()
         manifest = self.open(ignore_latest=True)
         for row in manifest.inventory.to_pylist():
             self._verify(row)
@@ -143,23 +143,29 @@ class LocalSnapshots:
         self._set_latest(suffix)
         return suffix
 
+    def current_for_write(self) -> str | None:
+        """Distinguish a new dataset from a missing or stale pointer."""
+        self.check_writer()
+        previous = max(self._ids(), default=None)
+        if (
+            previous is not None or os.path.lexists(self.root / "latest")
+        ) and self.latest() != previous:
+            raise SnapshotPublishError("Repair latest before publishing")
+        return previous
+
     def publish(
         self, manifest: Manifest, *, provenance: dict | None = None
     ) -> Manifest:
         """Commit an inventory of completed files. Never roll latest back."""
-        self._check_writer()
         manifest.validate()
         h = manifest.header
         if (h["name"], h["kind"]) != (self.name, self.kind):
             raise ValidationError("Snapshot identity mismatch")
         suffix = h["suffix"]
         target = self._manifest_path(suffix)
-        previous = max(self._ids(), default=None)
-        if previous is not None or (self.root / "latest").exists():
-            if self.latest() != previous:
-                raise SnapshotPublishError("Repair latest before publishing")
-            if suffix <= previous:
-                raise SnapshotPublishError("Snapshot ID must increase")
+        previous = self.current_for_write()
+        if previous is not None and suffix <= previous:
+            raise SnapshotPublishError("Snapshot ID must increase")
         for row in manifest.inventory.to_pylist():
             path = local_path(self.root, row["path"])
             if not path.is_file() or path.stat().st_size != row["size_bytes"]:
@@ -232,8 +238,12 @@ class LocalSnapshots:
 
     def read_data(self, manifest: Manifest, **scan_options) -> pd.DataFrame:
         table = self.dataset(manifest).to_table(**scan_options)
-        frame = table.to_pandas()
-        col = manifest.header.get("date_col")
-        if col in table.column_names:
-            frame[col] = table[col].to_pandas(date_as_object=False).array
-        return frame
+        return to_pandas(table, manifest.header.get("date_col"))
+
+
+def to_pandas(table: pa.Table, date_col: str | None) -> pd.DataFrame:
+    """Preserve pandas .dt access only for the designated calendar date."""
+    frame = table.to_pandas()
+    if date_col in table.column_names:
+        frame[date_col] = table[date_col].to_pandas(date_as_object=False).array
+    return frame
