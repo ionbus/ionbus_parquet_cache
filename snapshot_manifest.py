@@ -290,7 +290,7 @@ class Manifest:
 
     @classmethod
     def read(
-        cls, path: Path, *, name: str, kind: str, suffix: str
+        cls, path: Path | pa.NativeFile, *, name: str, kind: str, suffix: str
     ) -> Manifest:
         validate_identity(name, kind, suffix)
         with pq.ParquetFile(path) as file:

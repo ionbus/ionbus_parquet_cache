@@ -104,6 +104,32 @@ ID with `snapshot=...` or request a read-only scan with
 `ignore_latest=True`. Review the [repair procedure](docs/design/local_reference.md#low-level-storage)
 before rebuilding the pointer.
 
+## Read a hosted snapshot (RC2 development)
+
+Install `fsspec` and `aiohttp` alongside the development package to use
+the low-level HTTP reader. It accepts a cache root URL, a dataset name
+and either `"dated"` or `"non-dated"`.
+
+```python
+from ionbus_parquet_cache.http_snapshots import HttpSnapshots
+
+prices = HttpSnapshots("https://example.org/market", "Daily_prices", "dated")
+selected = prices.open()
+frame = prices.read_data(selected, columns=["Date", "Close"])
+provenance = prices.read_provenance(selected)
+```
+
+The initial open fetches `latest` and the selected manifest. Reuse
+`selected` to keep reading the same snapshot. Call `open()` again to
+check for a newer one, or `open("0T4DW00")` to bypass the pointer.
+Directory listing and HEAD access are unnecessary. Serve immutable
+Parquet files with byte-range support and no content encoding. Use
+the final URL because the reader rejects redirects. Only HTTPS accepts
+a custom async `get_client` factory returning an aiohttp session.
+
+This interface is read-only. Registry lookup, sync and recovery scans
+still require local paths.
+
 ## Multiple caches and sites
 
 A site can publish one DuckDB catalog describing several independent

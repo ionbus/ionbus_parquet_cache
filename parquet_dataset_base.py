@@ -32,10 +32,10 @@ from ionbus_parquet_cache.filter_utils import build_dataset_filter
 from ionbus_parquet_cache.local_snapshots import (
     LocalSnapshots,
     _store,
-    to_pandas,
 )
 from ionbus_parquet_cache.snapshot_history import SnapshotProvenanceRef
 from ionbus_parquet_cache.snapshot_manifest import Manifest
+from ionbus_parquet_cache.snapshot_reader import to_pandas
 
 LEGACY_PICKLE_ERROR = (
     "Version 2 cannot read 1.x pickles. Use convert-cache on a "

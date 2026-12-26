@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import os
 import re
 from collections.abc import Iterator
@@ -11,9 +10,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
-import pandas as pd
-import pyarrow as pa
-import pyarrow.dataset as ds
 from pyarrow import fs
 
 from ionbus_parquet_cache import snapshot_json
@@ -30,6 +26,7 @@ from ionbus_parquet_cache.snapshot_manifest import (
     validate_dataset,
     validate_identity,
 )
+from ionbus_parquet_cache.snapshot_reader import SnapshotReader
 
 
 def check_snapshot_order(current: str | None, proposed: str) -> None:
@@ -64,7 +61,7 @@ def staged_file(target: Path) -> Iterator[Path]:
 
 
 @dataclass(frozen=True)
-class LocalSnapshots:
+class LocalSnapshots(SnapshotReader):
     root: Path
     name: str
     kind: str
@@ -78,17 +75,9 @@ class LocalSnapshots:
         validate_identity(self.name, self.kind, suffix)
         return local_path(self.root, f"_meta_data/{suffix}.parquet")
 
-    def latest(self) -> str:
-        try:
-            with local_path(self.root, "latest").open("rb") as file:
-                raw = file.read(10)
-        except FileNotFoundError as exc:
-            raise SnapshotNotFoundError(
-                f"Missing latest for {self.name}. Check for a 1.x dataset needing conversion."
-            ) from exc
-        if not re.fullmatch(rb"[0-9A-Z]{7}(?:\r?\n)?", raw):
-            raise ValidationError(f"Invalid latest for {self.name}")
-        return raw[:7].decode("ascii")
+    def _read_bytes(self, path: str, *, limit: int) -> bytes:
+        with local_path(self.root, path).open("rb") as file:
+            return file.read(limit)
 
     def _ids(self) -> Iterator[str]:
         pattern = re.compile(r"([0-9A-Z]{7})\.parquet")
@@ -99,25 +88,22 @@ class LocalSnapshots:
                 if match and path.is_file():
                     yield match[1]
 
-    def open(
-        self, suffix: str | None = None, *, ignore_latest: bool = False
-    ) -> Manifest:
-        if ignore_latest:
-            if suffix is not None:
-                raise ValidationError(
-                    "Choose an explicit ID or a recovery scan"
-                )
-            suffix = max(self._ids(), default=None)
-            if suffix is None:
-                raise SnapshotNotFoundError(f"No manifests for {self.name}")
-        if suffix is None:
-            suffix = self.latest()
+    def _manifest_source(self, suffix: str) -> Path:
         path = self._manifest_path(suffix)
         if not path.is_file():
             raise SnapshotNotFoundError(f"Missing manifest {path}")
-        return Manifest.read(
-            path, name=self.name, kind=self.kind, suffix=suffix
-        )
+        return path
+
+    def _data_files(
+        self, rows: list[dict]
+    ) -> tuple[fs.FileSystem, list[str]]:
+        paths = []
+        for row in rows:
+            path = local_path(self.root, row["path"])
+            if not path.is_file():
+                raise SnapshotNotFoundError(f"Missing data file {path}")
+            paths.append(str(path))
+        return fs.LocalFileSystem(), paths
 
     def check_layout(self) -> None:
         """Reject legacy data before either publication or sync."""
@@ -192,102 +178,6 @@ class LocalSnapshots:
             manifest.write(staged)
         self._set_latest(suffix)
         return manifest
-
-    def read_provenance(self, manifest: Manifest) -> dict:
-        ref = manifest.header.get("provenance")
-        if not ref:
-            return {}
-        self._verify(ref)
-        data = snapshot_json.loads(
-            local_path(self.root, ref["path"]).read_bytes()
-        )
-        if not isinstance(data, dict):
-            raise ValidationError("Expected a provenance dictionary")
-        return data
-
-    def dataset(self, manifest: Manifest) -> ds.Dataset:
-        """Use only the selected manifest, including virtual partition fields."""
-        paths, expressions = [], []
-        h = manifest.header
-        schema = manifest.schema
-        partition_type = manifest.inventory.schema.field(
-            "partition_values"
-        ).type
-        for name in h["partition_columns"]:
-            if name not in schema.names:
-                schema = schema.append(partition_type.field(name))
-        for row in manifest.inventory.to_pylist():
-            path = local_path(self.root, row["path"])
-            if not path.is_file():
-                raise SnapshotNotFoundError(f"Missing data file {path}")
-            paths.append(str(path))
-            expr = ds.scalar(True)
-            for key, value in (row["partition_values"] or {}).items():
-                if h.get("date_partition") == "day" and key == h.get(
-                    "date_col"
-                ):
-                    value = dt.date.fromisoformat(value)
-                field = ds.field(key)
-                expr = expr & (
-                    field.is_null()
-                    if value is None
-                    else field
-                    == pa.scalar(value, type=schema.field(key).type)
-                )
-            expressions.append(expr)
-        return ds.FileSystemDataset.from_paths(
-            paths,
-            schema=schema,
-            format=ds.ParquetFileFormat(),
-            filesystem=fs.LocalFileSystem(),
-            partitions=expressions,
-        )
-
-    def read_data(
-        self,
-        manifest: Manifest,
-        *,
-        date_mode: str | None = None,
-        **scan_options,
-    ) -> pd.DataFrame:
-        table = self.dataset(manifest).to_table(**scan_options)
-        return to_pandas(table, date_mode=date_mode)
-
-
-def to_pandas(
-    table: pa.Table, *, date_mode: str | None = None
-) -> pd.DataFrame:
-    """Choose the pandas representation of calendar dates on each read."""
-    if date_mode is None:
-        date_mode = os.environ.get("IBU_PARQUET_DATE_MODE")
-    modern = int(pd.__version__.split(".", 1)[0]) >= 2
-    if date_mode is None:
-        date_mode = "arrow" if modern else "datetime"
-    if date_mode == "arrow":
-        if not modern:
-            raise ValidationError(
-                "date_mode='arrow' requires pandas 2.0 or newer"
-            )
-        return table.to_pandas(
-            types_mapper=lambda t: (
-                pd.ArrowDtype(t) if pa.types.is_date(t) else None
-            )
-        )
-    if date_mode in ("datetime", "python"):
-        as_object = date_mode == "python"
-        frame = table.to_pandas(date_as_object=as_object)
-        # Pandas metadata can restore the writer's ArrowDtype even when
-        # date_as_object was set. Preserve the index and other extension types.
-        for name, dtype in frame.dtypes.items():
-            arrow_type = getattr(dtype, "pyarrow_dtype", None)
-            if arrow_type is not None and pa.types.is_date(arrow_type):
-                dates = pa.array(frame[name])
-                frame[name] = dates.to_pandas(date_as_object=as_object).array
-        return frame
-    raise ValidationError(
-        f"Invalid date_mode {date_mode!r}. Set date_mode or IBU_PARQUET_DATE_MODE "
-        "to 'arrow', 'datetime' or 'python'."
-    )
 
 
 def _local_root(cache_dir: str | Path) -> Path:

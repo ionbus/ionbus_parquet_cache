@@ -8,7 +8,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import ionbus_parquet_cache as ipc
-from ionbus_parquet_cache.local_snapshots import to_pandas
+from ionbus_parquet_cache.snapshot_reader import to_pandas
 
 DAY = dt.date(2024, 1, 2)
 ENV = "IBU_PARQUET_DATE_MODE"
