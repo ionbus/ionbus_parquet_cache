@@ -140,7 +140,11 @@ def test_read_without_listing_and_lazy_provenance(store, monkeypatch):
     assert store.dataset(loaded).to_table()["Date"].to_pylist() == [DAY]
     frame = store.read_data(loaded)
     assert frame.Date.dt.day.tolist() == [2]
-    assert type(frame.settle.iloc[0]) is dt.date
+    assert frame.settle.dtype == frame.Date.dtype
+    assert (
+        type(store.read_data(loaded, date_mode="python").settle.iloc[0])
+        is dt.date
+    )
     with pytest.raises(ValidationError, match="checksum"):
         store.read_provenance(loaded)
 

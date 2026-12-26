@@ -475,10 +475,12 @@ data files. Accept timezone-free midnight timestamps from existing sources.
 Reject zoned timestamps and non-midnight times in this column with an
 error identifying the field. Apply the same rules during conversion.
 
-For pandas `read_data()`, use `date_as_object=False` for the designated
-date column only. Preserve `.dt` access and timestamp comparisons. Document
-the possible resolution change from `datetime64[s]` to `datetime64[ms]`
-in migration notes. Leave unrelated dates and timestamps unchanged.
+For pandas `read_data()`, RC1 converts the designated date to a timezone-free
+datetime. Subsequent versions apply one mode to all Arrow calendar dates,
+including non-dated tables. Resolve `date_mode=None` from
+`IBU_PARQUET_DATE_MODE` on each call. The fallback is `arrow` with pandas
+2.0 or newer and `datetime` on pandas 1.x. Also allow `python` for native
+date objects. Leave timestamp fields unchanged.
 
 Each partition column has one type across the manifest. Require all declared
 keys on every partitioned row. A missing key is an error. Preserve explicit

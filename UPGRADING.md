@@ -73,6 +73,20 @@ source row group at a time and preserves its boundaries up to PyArrow's
 writer limit. Allow memory for the largest decoded row group. Other
 data files are copied byte for byte.
 
+## Check date arithmetic in pandas
+
+The designated date column is Arrow `date32` in version 2. In 1.x,
+`read_data()` could return Python dates or pandas timestamps depending on
+the source. RC1 always returns a timezone-free pandas datetime for that
+column and can return Python dates for other calendar fields. Mixing these
+types in subtraction can raise `TypeError`.
+
+After RC1, [pandas date modes](README.md#pandas-calendar-dates) apply to
+all calendar columns. Choose `date_mode="datetime"` for comparisons with
+`pd.Timestamp` or `date_mode="python"` for Python date objects. On pandas
+2.0 and newer, the default Arrow-backed mode supports `.dt` and returns
+Python date scalars. Use `dataset.to_table()` for Arrow dates in any version.
+
 ## Switch applications and roll back
 
 1. Keep the 1.x environment and original root available. Pause writers and

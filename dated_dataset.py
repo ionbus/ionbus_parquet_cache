@@ -42,7 +42,6 @@ from ionbus_parquet_cache.layout_guard import check_dataset
 from ionbus_parquet_cache.local_snapshots import (
     _store,
     check_snapshot_order,
-    to_pandas,
 )
 from ionbus_parquet_cache.parquet_dataset_base import (
     LEGACY_PICKLE_ERROR,
@@ -1523,6 +1522,8 @@ class _LegacyDatedParquetDataset(ParquetDataset):
         columns: list[str] | None = None,
         snapshot: str | None = None,
         instruments: str | list[str] | set[str] | None = None,
+        *,
+        date_mode: str | None = None,
     ) -> "pd.DataFrame":
         """
         Read data into a pandas DataFrame, with optional instrument filter.
@@ -1539,6 +1540,8 @@ class _LegacyDatedParquetDataset(ParquetDataset):
             filters: Optional additional filters.
             columns: Optional list of columns to return.
             snapshot: Optional snapshot suffix.
+            date_mode: arrow, datetime or python for all calendar dates.
+                None consults IBU_PARQUET_DATE_MODE at read time.
             instruments: One or more instrument values to filter on.
                 Requires ``instrument_column`` to be set.
 
@@ -1555,6 +1558,7 @@ class _LegacyDatedParquetDataset(ParquetDataset):
             filters=combined_filters,
             columns=columns,
             snapshot=snapshot,
+            date_mode=date_mode,
         )
 
     def read_data_pl(
@@ -1846,18 +1850,3 @@ class DatedParquetDataset(_LocalDataset, _LegacyDatedParquetDataset):
         manifest = self._build_manifest(**kwargs)
         self._pin(self._store.publish(manifest, provenance=provenance))
         return self.current_suffix
-
-    def read_data(
-        self,
-        start_date=None,
-        end_date=None,
-        filters=None,
-        columns=None,
-        snapshot=None,
-        instruments=None,
-    ):
-        filters = self._build_instrument_filters(instruments, filters)
-        table = self.to_table(
-            start_date, end_date, filters, columns, snapshot
-        )
-        return to_pandas(table, self.date_col)

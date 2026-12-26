@@ -166,6 +166,34 @@ Use `--verify` for a full checksum check of selected files. See
 The following examples assume an existing cache with a dated
 `md.futures_daily` dataset and a non-dated `ref.instrument_master` dataset.
 
+### Pandas calendar dates
+
+In the development version after RC1, `read_data(date_mode=None)` checks
+`IBU_PARQUET_DATE_MODE` on every read. An explicit argument takes priority.
+With neither set, pandas 2.0 and newer use `arrow` and pandas 1.x uses
+`datetime`. The setting applies to every Arrow calendar date column in
+dated and non-dated datasets. Timestamp columns keep their usual types.
+
+| Mode | pandas representation | When to use it |
+|---|---|---|
+| `arrow` | Arrow-backed dates with `.dt` access and Python date scalars | Calendar arithmetic on pandas 2.0 or newer |
+| `datetime` | Timezone-naive `datetime64` at midnight | Comparisons with pandas timestamps |
+| `python` | Python `datetime.date` objects | Code expecting object columns |
+
+For example, set a shell default and override it on an individual read.
+
+```bash
+export IBU_PARQUET_DATE_MODE=datetime
+```
+
+```python
+prices = registry.read_data("market:Daily_prices")  # uses the environment
+dates = registry.read_data("market:Daily_prices", date_mode="python")
+```
+
+An unsupported value raises a validation error. This choice changes only
+pandas output. It leaves stored files, Arrow tables and Polars reads unchanged.
+
 ### Basic reading
 
 ```python

@@ -84,7 +84,10 @@ def test_incremental_update_history_and_pinning(tmp_path, grain):
     assert pinned.schema.field("Date").type == pa.date32()
     assert pinned.get_annotations() == {"flags": {1: "a"}}
     assert pinned.read_data().Date.dt.day.tolist() == [1, 2, 3]
-    assert type(pinned.read_data().Other.iloc[0]) is dt.date
+    assert pinned.read_data().Other.dtype == pinned.read_data().Date.dtype
+    dates = registry.read_data("market:prices", date_mode="python")
+    assert type(dates.Date.iloc[0]) is type(dates.Other.iloc[0]) is dt.date
+    assert pinned.read_data(date_mode="datetime").Other.dt.tz is None
     assert pinned.read_data(columns=["price"]).columns.tolist() == ["price"]
     assert pinned.read_data_pl().height == 3
     if grain == "day":

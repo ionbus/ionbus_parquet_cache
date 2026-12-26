@@ -136,8 +136,9 @@ pointer is missing. Explicit recovery with `open(..., ignore_latest=True)`
 leaves the pointer unchanged. A stale writer must refresh before updating.
 
 Dated updates accept a `DataSource` through `dataset.update(source)`.
-Calendar dates are Arrow `date32` for all partition granularities. Pandas
-keeps `.dt` access, although timestamp resolution can change. Only
+Calendar dates are Arrow `date32` for all partition granularities. For
+pandas output after RC1, see [date modes](../../README.md#pandas-calendar-dates).
+Only
 timezone-free midnight timestamps can be converted to calendar dates.
 Use `NonDatedParquetDataset.import_snapshot()` for Parquet files or Hive
 directories. A synced dataset is independently writable.

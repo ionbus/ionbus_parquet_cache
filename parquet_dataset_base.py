@@ -29,7 +29,11 @@ from ionbus_parquet_cache.exceptions import (
     ValidationError,
 )
 from ionbus_parquet_cache.filter_utils import build_dataset_filter
-from ionbus_parquet_cache.local_snapshots import LocalSnapshots, _store
+from ionbus_parquet_cache.local_snapshots import (
+    LocalSnapshots,
+    _store,
+    to_pandas,
+)
 from ionbus_parquet_cache.snapshot_history import SnapshotProvenanceRef
 from ionbus_parquet_cache.snapshot_manifest import Manifest
 
@@ -616,15 +620,22 @@ class ParquetDataset(PDYaml, ABC):
         filters: list[tuple[str, str, Any]] | pds.Expression | None = None,
         columns: list[str] | None = None,
         snapshot: str | None = None,
+        *,
+        date_mode: str | None = None,
     ) -> pd.DataFrame:
-        """Read data into a pandas DataFrame."""
-        return self.to_table(
+        """Read pandas dates as arrow, datetime or python.
+
+        None uses IBU_PARQUET_DATE_MODE, then arrow on pandas 2+ or
+        datetime on pandas 1.x. Timestamp columns are unaffected.
+        """
+        table = self.to_table(
             start_date=start_date,
             end_date=end_date,
             filters=filters,
             columns=columns,
             snapshot=snapshot,
-        ).to_pandas()
+        )
+        return to_pandas(table, date_mode=date_mode)
 
     def read_data_pl(
         self,

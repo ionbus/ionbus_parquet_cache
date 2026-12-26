@@ -243,19 +243,51 @@ class LocalSnapshots:
             partitions=expressions,
         )
 
-    def read_data(self, manifest: Manifest, **scan_options) -> pd.DataFrame:
+    def read_data(
+        self,
+        manifest: Manifest,
+        *,
+        date_mode: str | None = None,
+        **scan_options,
+    ) -> pd.DataFrame:
         table = self.dataset(manifest).to_table(**scan_options)
-        return to_pandas(table, manifest.header.get("date_col"))
+        return to_pandas(table, date_mode=date_mode)
 
 
-def to_pandas(table: pa.Table, date_col: str | None) -> pd.DataFrame:
-    """Preserve pandas .dt access only for the designated calendar date."""
-    frame = table.to_pandas()
-    if date_col in table.column_names:
-        frame[date_col] = (
-            table[date_col].to_pandas(date_as_object=False).array
+def to_pandas(
+    table: pa.Table, *, date_mode: str | None = None
+) -> pd.DataFrame:
+    """Choose the pandas representation of calendar dates on each read."""
+    if date_mode is None:
+        date_mode = os.environ.get("IBU_PARQUET_DATE_MODE")
+    modern = int(pd.__version__.split(".", 1)[0]) >= 2
+    if date_mode is None:
+        date_mode = "arrow" if modern else "datetime"
+    if date_mode == "arrow":
+        if not modern:
+            raise ValidationError(
+                "date_mode='arrow' requires pandas 2.0 or newer"
+            )
+        return table.to_pandas(
+            types_mapper=lambda t: (
+                pd.ArrowDtype(t) if pa.types.is_date(t) else None
+            )
         )
-    return frame
+    if date_mode in ("datetime", "python"):
+        as_object = date_mode == "python"
+        frame = table.to_pandas(date_as_object=as_object)
+        # Pandas metadata can restore the writer's ArrowDtype even when
+        # date_as_object was set. Preserve the index and other extension types.
+        for name, dtype in frame.dtypes.items():
+            arrow_type = getattr(dtype, "pyarrow_dtype", None)
+            if arrow_type is not None and pa.types.is_date(arrow_type):
+                dates = pa.array(frame[name])
+                frame[name] = dates.to_pandas(date_as_object=as_object).array
+        return frame
+    raise ValidationError(
+        f"Invalid date_mode {date_mode!r}. Set date_mode or IBU_PARQUET_DATE_MODE "
+        "to 'arrow', 'datetime' or 'python'."
+    )
 
 
 def _local_root(cache_dir: str | Path) -> Path:

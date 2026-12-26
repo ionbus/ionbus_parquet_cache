@@ -486,6 +486,8 @@ class _LegacyCacheRegistry:
         cache_name: str | None = None,
         snapshot: str | None = None,
         instruments: Any = None,
+        *,
+        date_mode: str | None = None,
     ) -> pd.DataFrame:
         """
         Read data from a dataset.
@@ -497,6 +499,8 @@ class _LegacyCacheRegistry:
             filters: Optional filters.
             columns: Optional column list.
             cache_name: Optional specific cache to use.
+            date_mode: arrow, datetime or python for all calendar dates.
+                None consults IBU_PARQUET_DATE_MODE at read time.
             snapshot: Optional snapshot suffix. If None, uses current snapshot.
 
         Returns:
@@ -521,10 +525,14 @@ class _LegacyCacheRegistry:
                 columns=columns,
                 snapshot=snapshot,
                 instruments=instruments,
+                date_mode=date_mode,
             )
         else:
             return dataset.read_data(
-                filters=filters, columns=columns, snapshot=snapshot
+                filters=filters,
+                columns=columns,
+                snapshot=snapshot,
+                date_mode=date_mode,
             )
 
     def read_data_pl(

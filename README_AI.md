@@ -29,6 +29,10 @@ pinned = DatedParquetDataset.open("/data/market", "Daily_prices", snapshot=snaps
 - Use `read_data()` for pandas, `read_data_pl()` for Polars, `to_table()`
   for Arrow or `pyarrow_dataset()` for a dataset. Apply [filters](filtering.md)
   before materializing large results. Sort explicitly if order matters.
+- After RC1, `read_data(date_mode=None)` reads `IBU_PARQUET_DATE_MODE` at
+  call time. Choose `arrow`, `datetime` or `python` explicitly to override it.
+  The default is `arrow` with pandas 2+ and `datetime` with pandas 1.x.
+  See [pandas calendar dates](README.md#pandas-calendar-dates).
 - Dated data uses Arrow calendar dates. Pass ISO date strings for bounds.
   Use `instruments=` when the dataset has an instrument column.
 - Open datasets stay pinned. Check `is_update_available()` and call
