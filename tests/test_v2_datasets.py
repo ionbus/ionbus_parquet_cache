@@ -1,4 +1,4 @@
-"""End-to-end local RC1 APIs, independent of 1.x pickle readers."""
+"""End-to-end local v2 APIs, independent of 1.x pickle readers."""
 
 from __future__ import annotations
 

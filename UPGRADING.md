@@ -2,10 +2,9 @@
 
 Version 2 uses Parquet manifests and optional JSON provenance. Keep
 the original cache and its environment for rollback. Install version 2
-in a separate environment and run the commands below there. RC1 works
-with local directories. If your workflow needs a remote cache, keep
-using [1.x](https://github.com/ionbus/ionbus_parquet_cache/blob/1.8.2.0/README.md)
-until the required storage support is available.
+in a separate environment and run the commands below there. Convert local
+copies of trusted caches. Version 2 can [read hosted snapshots](README.md#hosted-caches)
+and pull them to a local cache. Writes require local or mounted storage.
 
 ## Prepare the source
 
@@ -28,9 +27,6 @@ remain unquoted. This rule applies to keys, so boolean and date values
 can stay as they are.
 
 ## Preview and convert
-
-The commands below use the unified CLI introduced after RC1. If you
-installed RC1, follow the [RC1 upgrade guide](https://github.com/ionbus/ionbus_parquet_cache/blob/2.0.0.0rc1/UPGRADING.md).
 
 **Only use a trusted source.** The converter is the only version 2 tool
 that reads 1.x pickles. Both preview and conversion can execute Python
@@ -80,12 +76,8 @@ data files are copied byte for byte.
 
 The designated date column is Arrow `date32` in version 2. In 1.x,
 `read_data()` could return Python dates or pandas timestamps depending on
-the source. RC1 always returns a timezone-free pandas datetime for that
-column and can return Python dates for other calendar fields. Mixing these
-types in subtraction can raise `TypeError`.
-
-After RC1, [pandas date modes](README.md#pandas-calendar-dates) apply to
-all calendar columns. Choose `date_mode="datetime"` for comparisons with
+the source. In version 2, [pandas date modes](README.md#pandas-calendar-dates)
+apply to all calendar columns. Choose `date_mode="datetime"` for comparisons with
 `pd.Timestamp` or `date_mode="python"` for Python date objects. On pandas
 2.0 and newer, the default Arrow-backed mode supports `.dt` and returns
 Python date scalars. Use `dataset.to_table()` for Arrow dates in any version.
@@ -94,8 +86,8 @@ Python date scalars. Use `dataset.to_table()` for Arrow dates in any version.
 `df.Date == pd.Timestamp("2024-01-03")` can silently return all false
 even when the date is present. Compare with `datetime.date(2024, 1, 3)`
 instead. If your code compares or joins against pandas timestamps, set
-`IBU_PARQUET_DATE_MODE=datetime` to retain RC1's behavior for the designated
-date column. An empty environment variable selects the version default.
+`IBU_PARQUET_DATE_MODE=datetime` for timezone-free pandas datetimes
+across calendar columns. An empty environment variable selects the version default.
 
 ## Switch applications and roll back
 

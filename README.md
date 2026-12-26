@@ -2,19 +2,31 @@
 
 ![IonBus Parquet Cache](ionbus_parquet_cache.png)
 
-Store time series and reference tables as versioned Parquet datasets.
-Read a specific snapshot, update a date range, or copy selected datasets
-between local caches. Readers can keep using their selected snapshot while
-a writer publishes the next one.
+IonBus Parquet Cache is a Python library for managing versioned Parquet
+datasets, from daily market prices and sensor readings to reference tables.
 
-## Table of Contents
+- **Update data incrementally.** Add a day of prices or correct a date range
+  without rewriting the entire dataset.
+- **Reproduce an analysis.** Read the same [snapshot](#reading-from-historical-snapshots)
+  again, even after someone publishes an update.
+- **Search across sites.** [Federated catalogs](#federated-catalogs) let you
+  search independent caches offline, then read a dataset from the site you
+  choose or [copy it locally](#pull-hosted-snapshots-for-offline-use).
+- **Build readers in other languages.** Each snapshot lists its files in a
+  Parquet manifest and describes its columns with an Arrow schema. That gives
+  [an R or C++ reader](#reading-a-snapshot-without-python) the information
+  it needs to open the snapshot without Python.
+
+[Installation](#installation) · [Quick Start](#quick-start) · [Reading Data](#reading-data) · [Updating Data](#updating-data) · [CLI Tools](#cli-tools)
+
+<details>
+<summary><strong>Full table of contents</strong></summary>
 
 - [Installation](#installation)
-- [What is this library?](#what-is-this-library)
+- [Key Concepts](#key-concepts)
 - [Quick Start](#quick-start)
   - [Reading an existing dataset](#reading-an-existing-dataset)
   - [Creating and updating datasets](#creating-and-updating-datasets)
-  - [Try it with a temporary cache](#try-it-with-a-temporary-cache)
 - [Reading Data](#reading-data)
   - [Basic reading](#basic-reading)
   - [Two workflows with CacheRegistry](#two-workflows-with-cacheregistry)
@@ -63,6 +75,7 @@ a writer publishes the next one.
   - [DataSource.get_data() returning None](#datasourceget_data-returning-none)
 - [Update Operations](#update-operations)
   - [Snapshots and writers](#snapshots-and-writers)
+  - [Reading a snapshot without Python](#reading-a-snapshot-without-python)
   - [Temp directory](#temp-directory)
   - [Update lock](#update-lock)
 - [CLI Tools](#cli-tools)
@@ -95,24 +108,21 @@ a writer publishes the next one.
   - [Search site catalogs offline](#search-site-catalogs-offline)
   - [Optional aliases and authentication](#optional-aliases-and-authentication)
 
+</details>
+
 ## Installation
 
-**The `ionbus-cache` commands in this guide require the development build
-after RC1.** This build adds HTTP, S3 and GCS reads and pulls. The published
-[RC1 guide](https://github.com/ionbus/ionbus_parquet_cache/blob/2.0.0.0rc1/README.md)
-covers the separate commands and local storage available in RC1.
+IonBus Parquet Cache requires Python 3.9 or newer. Choose one install
+for your environment.
 
-Python 3.9 or newer is required. To install RC1, choose one of these commands.
+| Installation | PyPI | Conda |
+|---|---|---|
+| Base | `python -m pip install ionbus-parquet-cache` | `conda install -c conda-forge -c ionbus ionbus-parquet-cache` |
+| All, including HTTP and HTTPS | `python -m pip install "ionbus-parquet-cache[all]"` | `conda install -c conda-forge -c ionbus ionbus-parquet-cache-all` |
 
-```bash
-python -m pip install "ionbus-parquet-cache==2.0.0.0rc1"
-```
-
-```bash
-conda install -c conda-forge -c ionbus "ionbus-parquet-cache=2.0.0.0rc1"
-```
-
-For a local candidate build, pass the wheel path to `python -m pip install`.
+The base package supports local caches and federated catalog search.
+S3 and GCS reads use the native clients in your PyArrow build. To add
+HTTP support to an existing installation, install `fsspec` and `aiohttp`.
 
 Import the package in Python.
 
@@ -122,16 +132,7 @@ import ionbus_parquet_cache
 
 [Upgrading an existing 1.x cache](UPGRADING.md) · [Release instructions](RELEASING.md)
 
-## What is this library?
-
-Use this library for large Parquet datasets with these needs.
-
-- **Growth over time** (daily market data, log files, sensor readings)
-- **Versioning** (track what data looked like at any point in time)
-- **Multiple locations** (local SSD, team share, firm-wide storage)
-- **Incremental updates** (add new data without rewriting everything)
-
-These concepts appear throughout the examples.
+## Key Concepts
 
 | Concept | What it means |
 |---------|---------------|
@@ -159,6 +160,15 @@ df = registry.read_data(
 )
 ```
 
+> [!WARNING]
+> **Pandas date comparisons can silently return no matches.** ISO strings
+> work for `start_date` and `end_date` above. In the returned DataFrame,
+> pandas 2+ defaults to Arrow dates. For those columns, use
+> `df[df["Date"] == datetime.date(2024, 1, 3)]` after `import datetime`.
+> If you compare with `pd.Timestamp`, pass `date_mode="datetime"` to
+> `read_data()`. See [Pandas calendar dates](#pandas-calendar-dates) for
+> details and how to set the default for all reads.
+
 ### Creating and updating datasets
 
 Save a [DataSource](#writing-a-datasource) in the cache’s `code/` directory and describe it in a [YAML configuration](#yaml-configuration).
@@ -170,64 +180,6 @@ ionbus-cache create /path/to/cache/yaml/my_dataset.yaml my_dataset
 # Update it using the saved configuration
 ionbus-cache update /path/to/cache my_dataset
 ```
-
-### Try it with a temporary cache
-
-This example creates a temporary cache, writes two days of prices, imports
-a reference table and reads both by cache alias. It needs no external data.
-
-```python
-import datetime as dt
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-import pandas as pd
-import pyarrow as pa
-import pyarrow.parquet as pq
-
-from ionbus_parquet_cache import (
-    CacheRegistry, DataSource, DatedParquetDataset, NonDatedParquetDataset,
-)
-
-
-class Prices(DataSource):
-    def available_dates(self):
-        return dt.date(2024, 1, 2), dt.date(2024, 1, 3)
-
-    def get_data(self, spec):
-        dates = pd.date_range(spec.start_date, spec.end_date)
-        return pd.DataFrame({"Date": dates, "Close": 100 + dates.day})
-
-
-with TemporaryDirectory() as work:
-    root = Path(work) / "market"
-    prices = DatedParquetDataset(
-        cache_dir=root, name="Daily_prices", date_partition="day"
-    )
-    snapshot = prices.update(Prices(prices))
-
-    source = Path(work) / "symbols.parquet"
-    pq.write_table(pa.table({"Symbol": ["ES", "NQ"]}), source)
-    symbols = NonDatedParquetDataset(cache_dir=root, name="symbols")
-    symbols.import_snapshot(source)
-
-    registry = CacheRegistry()
-    registry.add_cache("site_a_market_data_cache", root)
-    frame = registry.read_data(
-        "site_a_market_data_cache:Daily_prices", start_date="2024-01-03"
-    )
-    assert frame.Close.tolist() == [103]
-    assert registry.read_data("site_a_market_data_cache:symbols").shape == (2, 1)
-
-    pinned = DatedParquetDataset.open(root, "Daily_prices", snapshot=snapshot)
-    assert pinned.to_table().num_rows == 2
-```
-
-Use the constructor to create a dataset and `open(root, name)` to restore
-an existing dataset's configuration. A **dated dataset** partitions rows
-by calendar date and optionally by other columns. The date column is Arrow
-`date32`. A **non-dated dataset** imports a complete Parquet file or Hive
-directory on each refresh.
 
 ## Reading Data
 
@@ -390,7 +342,7 @@ df = lf.collect()
 
 ### Pandas calendar dates
 
-In the development version after RC1, `read_data(date_mode=None)` checks
+`read_data(date_mode=None)` checks
 `IBU_PARQUET_DATE_MODE` on every read. An explicit argument takes priority.
 An empty or whitespace-only environment variable counts as unset.
 The default is `arrow` on pandas 2.0 and newer and `datetime` on pandas 1.x.
@@ -1429,6 +1381,30 @@ ID with `snapshot=...` or request a read-only scan with
 `ignore_latest=True`. Review the [repair procedure](docs/design/local_reference.md#low-level-storage)
 before rebuilding the pointer.
 
+### Reading a snapshot without Python
+
+For example, an R or C++ reader with Parquet and Arrow support can open
+`Daily_prices` directly from the cache root.
+
+1. Read the text in `Daily_prices/latest` once. If it says `0T4DW01`,
+   open `Daily_prices/_meta_data/0T4DW01.parquet`. For a historical read,
+   use the chosen ID directly.
+2. Read the manifest's `path` column. Resolve each path relative to
+   `Daily_prices/` and read only those files. Scanning the whole directory
+   can mix partitions from different snapshots and duplicate rows.
+3. To recover the logical schema, read the JSON value under `snapshot`
+   in the manifest's Parquet footer metadata. Decode `schema_ipc_base64`
+   from Base64, then read the result as a serialized Arrow IPC schema.
+4. If a partition column is absent from a data file, use that file's
+   `partition_values` from the manifest and apply the logical column type.
+   For example, the reference snapshot includes a file under
+   `Date=2024-01-02/` whose `Date` value is an Arrow calendar date.
+
+The [manifest implementation](snapshot_manifest.py) defines the inventory
+columns and header. The [reference cache](docs/design/local_reference.md)
+provides small snapshots for testing a reader. This package supplies the
+Python implementation.
+
 ### Temp directory
 
 A dated update stages partition files under `<dataset>/_tmp_<suffix>/`.
@@ -1959,8 +1935,8 @@ leaves the pin unchanged. Discovery and summary across caches remain local.
 
 ### HTTP and HTTPS
 
-Install `fsspec` and `aiohttp` alongside the development package to use
-the low-level HTTP reader. It accepts a cache root URL, a dataset name
+Use the [full installation](#installation) for HTTP access. The low-level
+reader accepts a cache root URL, a dataset name
 and either `"dated"` or `"non-dated"`.
 
 ```python

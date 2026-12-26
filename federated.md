@@ -2,9 +2,9 @@
 
 **Version 2 is a clean format break.** Each site publishes one DuckDB
 catalog. Each dataset has a mandatory `latest` file and one immutable
-Parquet manifest per snapshot. The first 2.0 prerelease targets local
-caches only. Subsequent builds add GCS, HTTP(S) and S3 access and pulls
-using the same on-disk formats.
+Parquet manifest per snapshot. Version 2 supports HTTP(S), S3 and GCS reads
+and pulls. Writers publish to local or mounted directories. Direct
+uploads to object storage remain future work.
 
 This document describes the 2.0 design. Command names and YAML options
 are proposed interfaces. See the [implementation plan](#implementation-plan).
@@ -475,8 +475,7 @@ data files. Accept timezone-free midnight timestamps from existing sources.
 Reject zoned timestamps and non-midnight times in this column with an
 error identifying the field. Apply the same rules during conversion.
 
-For pandas `read_data()`, RC1 converts the designated date to a timezone-free
-datetime. Subsequent versions apply one mode to all Arrow calendar dates,
+For pandas `read_data()`, apply one mode to all Arrow calendar dates,
 including non-dated tables. Resolve `date_mode=None` from
 `IBU_PARQUET_DATE_MODE` on each call. The fallback is `arrow` with pandas
 2.0 or newer and `datetime` on pandas 1.x. Also allow `python` for native
@@ -821,7 +820,7 @@ limitation and continue the data transfer. Direct reads never require them.
 
 ### Remote downloads in 2.0
 
-**Add remote pulls after the local prerelease.** Use the same site
+**Remote pulls.** Use the same site
 authentication, dataset identity and manifest reader as
 direct reads. Support local storage, GCS, HTTP(S) and S3 sources. Direct
 HTTP(S) access and pulls require no web server write API.
@@ -854,14 +853,14 @@ Keep the base pip and conda requirements unchanged. DuckDB and PyArrow
 are already required in [pyproject.toml](pyproject.toml). Follow the lazy
 import pattern in [gcs_utils.py](gcs_utils.py) for all remote backends.
 
-| Backend | Proposed installation and loading |
+| Backend | Installation and loading |
 | --- | --- |
 | Local files and offline catalog search | Base installation only. |
 | GCS | Use PyArrow’s native `GcsFileSystem` for reads, catalog refresh and pulls. Keep `gcsfs` optional for legacy tooling. |
 | HTTP and HTTPS | Declare `fsspec` and `aiohttp` explicitly in the combined extra so both package managers see them. |
 | S3 | Use the existing PyArrow installation when it exposes `S3FileSystem`. No required `boto3` or `s3fs`. If [S3 support was disabled at build time](https://arrow.apache.org/docs/developers/python/building.html), explain how to select an S3-enabled build on first use. |
 
-### Proposed PyPI and Conda installs
+### PyPI and Conda installs
 
 | Scope | PyPI (pip) | Conda (conda-forge and ionbus channels) |
 | --- | --- | --- |
@@ -869,7 +868,7 @@ import pattern in [gcs_utils.py](gcs_utils.py) for all remote backends.
 | All supported transports | `pip install 'ionbus-parquet-cache[all]'` | `conda install ionbus-parquet-cache-all` |
 
 Offer exactly two install choices. Define only `all` in
-`[project.optional-dependencies]` with `fsspec`, `aiohttp` and `gcsfs`.
+`[project.optional-dependencies]` with `fsspec` and `aiohttp`.
 Base users can install the individual libraries listed above directly.
 Include those instructions in the package documentation and import errors.
 Use one PyPI wheel. For Conda, add an IonBus Build output to the same
@@ -881,12 +880,8 @@ name = "ionbus-parquet-cache-all"
 extras = ["all"]
 ```
 
-[The GCS client](https://github.com/fsspec/gcsfs/blob/main/pyproject.toml)
-already depends on the HTTP libraries. Most additional dependencies beyond
-HTTP support come from Google authentication and storage. Check the generated
-Conda recipe and test both base and full installs in clean environments.
-Verify native S3 and GCS availability in both distributions and check which GCS client
-versions resolve on Python 3.9 and 3.10 before promising full support there.
+Check the generated Conda recipe and test both base and full installs.
+Verify native S3 and GCS availability in each PyArrow build.
 
 Registering a site or searching a downloaded catalog must work without
 loading the clients for the URLs it contains. For example, a user can
@@ -958,11 +953,11 @@ entries pointing elsewhere cannot receive the original endpoint's credentials.
 
 ## Implementation plan
 
-Prioritize 2.0.0.0 through RC1, RC2 and production. The 1.x data-loss
+The 1.x data-loss
 fixes shipped in 1.8.2.0. Keep legacy and v2 roots separate. Update the
 guard on the development branch alongside the new filename format.
 
-### RC1 — Local caches and new formats (`2.0.0.0rc1`)
+### Local caches and new formats
 
 1. **Freeze the formats.** Switch to ID-only manifest and provenance
    filenames. Remove ownership records, takeover, relocation and the
@@ -973,7 +968,7 @@ guard on the development branch alongside the new filename format.
 2. **Build the local core.** Implement manifests, `latest`, recovery and
    repair through a storage interface with a filesystem implementation.
    Interrupt publication at each step. Verify that ordinary reads require
-   no listing. Reject remote URLs clearly in this build.
+   no listing. Reject remote URLs for local writes.
 3. **Convert trusted caches.** Test current and full-history conversions
    on local copies. Compare rows, schemas, IDs, partitions and lineage.
    Update a converted daily dataset twice and check for duplicates.
@@ -985,15 +980,15 @@ guard on the development branch alongside the new filename format.
    read a local catalog.
    Confirm that only the converter loads pickles.
 
-Publish RC1 for testing with copies of real local caches. Verify
+Test with copies of real local caches. Verify
 offline operation without cloud packages, migration instructions and
 rollback to untouched 1.x roots. Keep these formats unchanged when adding
 remote clients.
 
-### RC2 — Remote storage and federation (`2.0.0.0rc2`)
+### Remote storage and federation
 
 5. **Implement remote backends.** Rebuild GCS support on the same storage
-   interface, including sync and pointer replacement. Use fixtures and
+   interface for reads and pulls. Use fixtures and
    simulated failures while live GCS access is unavailable. Track live GCS
    verification separately. Exercise HTTP(S) and S3 reads and pulls early
    against ionbus.info and an S3-compatible test bucket. Test authentication,

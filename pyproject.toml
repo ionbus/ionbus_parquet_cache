@@ -29,6 +29,9 @@ dependencies = [
     "eval-type-backport; python_version < \"3.10\"",
 ]
 
+[project.optional-dependencies]
+all = ["fsspec", "aiohttp"]
+
 [project.scripts]
 ionbus-cache = "ionbus_parquet_cache.cli:main"
 
@@ -58,6 +61,10 @@ check_version = true
 summary = "Versioned Parquet dataset management with snapshot support"
 description = """
 Tools for managing versioned Parquet datasets with date partitioning,
-snapshot history, YAML-driven dataset creation, multi-cache lookup,
+snapshot history, YAML-driven dataset creation, federated catalog search,
 and CLI workflows for update, cleanup, and cache synchronization.
 """
+
+[[tool.ionbus-build.conda.outputs]]
+name = "ionbus-parquet-cache-all"
+extras = ["all"]

@@ -1,7 +1,9 @@
 # IonBus Parquet Cache API reference for coding assistants
 
-Use the public `ionbus_parquet_cache` package. RC1 accepts local filesystem
-paths. See the [runnable example](README.md#quick-start) and
+Use the public `ionbus_parquet_cache` package. Use local or mounted paths
+for writes. Read and pull HTTP(S), S3 and GCS datasets by explicit alias.
+See [hosted caches](README.md#hosted-caches) and
+[federated catalogs](README.md#federated-catalogs). See the [Quick Start](README.md#quick-start) and
 [local command guide](docs/design/local_reference.md).
 
 ## Read a dataset
@@ -29,7 +31,7 @@ pinned = DatedParquetDataset.open("/data/market", "Daily_prices", snapshot=snaps
 - Use `read_data()` for pandas, `read_data_pl()` for Polars, `to_table()`
   for Arrow or `pyarrow_dataset()` for a dataset. Apply [filters](filtering.md)
   before materializing large results. Sort explicitly if order matters.
-- After RC1, `read_data(date_mode=None)` reads `IBU_PARQUET_DATE_MODE` at
+- `read_data(date_mode=None)` reads `IBU_PARQUET_DATE_MODE` at
   call time. Choose `arrow`, `datetime` or `python` explicitly to override it.
   The default is `arrow` with pandas 2+ and `datetime` with pandas 1.x.
   See [pandas calendar dates](README.md#pandas-calendar-dates).

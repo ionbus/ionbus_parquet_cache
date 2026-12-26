@@ -12,15 +12,15 @@ the files, recipe and release plan.
 ```bash
 ionbus-build check --files
 ionbus-build show-recipe
-ionbus-build release build --tag --version 2.0.0.0rc1 --allow-unpushed --dry-run
+ionbus-build release build --tag --version 2.0.0.0 --allow-unpushed --dry-run
 ```
 
-After review, create the local RC1 tag and build the Python and Conda
-packages. This step leaves the branch and tag local. Use the explicit
+After review, create the local release tag and build the Python distribution
+and both Conda packages. This step leaves the branch and tag local. Use the explicit
 version when switching release lines.
 
 ```bash
-ionbus-build release build --tag --version 2.0.0.0rc1 --allow-unpushed
+ionbus-build release build --tag --version 2.0.0.0 --allow-unpushed
 ```
 
 ## Check version 2 migration before publishing
@@ -31,7 +31,7 @@ Pass the exact candidate wheel you plan to publish. Run the check on
 Python 3.9 and 3.12.
 
 ```bash
-python integration_tests/check_migration.py dist/ionbus_parquet_cache-2.0.0.0rc1-py3-none-any.whl
+python integration_tests/check_migration.py dist/ionbus_parquet_cache-2.0.0.0-py3-none-any.whl
 ```
 
 The check extracts the tagged 1.x code and installs the candidate wheel

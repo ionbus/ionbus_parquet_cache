@@ -100,7 +100,8 @@ class _HttpObjects:
             from fsspec.implementations.http import HTTPFileSystem
         except ImportError as exc:
             raise ConfigurationError(
-                "HTTP reads require fsspec and aiohttp"
+                "HTTP reads require fsspec and aiohttp. Install "
+                "ionbus-parquet-cache[all] with pip or ionbus-parquet-cache-all with Conda."
             ) from exc
 
         options = {} if get_client is None else {"get_client": get_client}

@@ -1,14 +1,26 @@
 # IonBus Parquet Cache
 
-Keep dated and reference datasets in local Parquet files. Update a date
-range, read a retained snapshot by ID, or synchronize a selection of
-datasets between caches.
+Manage versioned Parquet datasets, search across sites with federated
+DuckDB catalogs and pull selected snapshots for offline use. Parquet
+manifests and Arrow schemas make it possible to build readers in other
+languages.
 
 Version 2 supports Python 3.9 or newer. Run `ionbus-cache --help` to list
 commands for managing datasets and site catalogs.
 Each dataset publishes its own Parquet manifest and a small `latest`
 pointer. Readers stay on their selected snapshot until refreshed. Assign
 one writer to each dataset.
+
+## Installation
+
+```bash
+python -m pip install ionbus-parquet-cache
+```
+
+For HTTP and HTTPS reads and pulls, use
+`python -m pip install "ionbus-parquet-cache[all]"`.
+S3 and Google Cloud Storage use PyArrow builds with the corresponding
+native clients. Writes require a local or mounted directory.
 
 ## Read an existing cache
 
@@ -25,7 +37,7 @@ for Arrow. The package also includes YAML-driven updates, non-dated
 imports, local subsets, retention tools and DuckDB site catalogs.
 
 See the [quick start](https://github.com/ionbus/ionbus_parquet_cache#quick-start)
-for a runnable example that creates its own data, or the
+for reading and updating a cache, or the
 [local guide](https://github.com/ionbus/ionbus_parquet_cache/blob/main/docs/design/local_reference.md)
 for command examples.
 

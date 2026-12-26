@@ -1,4 +1,4 @@
-"""Local RC1 import and pointer recovery commands."""
+"""Local v2 import and pointer recovery commands."""
 
 import sys
 

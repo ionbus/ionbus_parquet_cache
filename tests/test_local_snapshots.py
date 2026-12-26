@@ -1,4 +1,4 @@
-"""RC1 format, local publication, and interrupted-write recovery."""
+"""v2 format, local publication, and interrupted-write recovery."""
 
 import datetime as dt
 from pathlib import Path
