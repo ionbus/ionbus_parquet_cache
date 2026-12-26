@@ -265,6 +265,114 @@ cache root. For independent publishers, consider Parquet catalog tables imported
 into a locally created DuckDB database. Keep downloaded native databases limited
 to trusted sources.
 
+## Optional dependencies
+
+Keep the base pip and conda requirements unchanged. DuckDB and PyArrow
+are already required in [pyproject.toml](pyproject.toml). Follow the lazy
+import pattern in [gcs_utils.py](gcs_utils.py) for all remote backends.
+
+| Backend | Proposed installation and loading |
+| --- | --- |
+| Local files and offline catalog search | Base installation only. |
+| GCS | Keep the existing optional `gcsfs` install and import it on first use. |
+| HTTP and HTTPS | Declare `fsspec` and `aiohttp` explicitly in the combined extra so both package managers see them. |
+| S3 | Use the existing PyArrow installation when it exposes `S3FileSystem`. No required `boto3` or `s3fs`. If [S3 support was disabled at build time](https://arrow.apache.org/docs/developers/python/building.html), explain how to select an S3-enabled build on first use. |
+
+### Proposed PyPI and Conda installs
+
+| Scope | PyPI (pip) | Conda (conda-forge and ionbus channels) |
+| --- | --- | --- |
+| Base | `pip install ionbus-parquet-cache` | `conda install ionbus-parquet-cache` |
+| All supported transports | `pip install 'ionbus-parquet-cache[all]'` | `conda install ionbus-parquet-cache-all` |
+
+Offer exactly two install choices. Define only `all` in
+`[project.optional-dependencies]` with `fsspec`, `aiohttp` and `gcsfs`.
+Base users can install the individual libraries listed above directly.
+Include those instructions in the package documentation and import errors.
+Use one PyPI wheel. For Conda, add an IonBus Build output to the same
+`pyproject.toml` that extends the base package and selects the combined extra.
+
+```toml
+[[tool.ionbus-build.conda.outputs]]
+name = "ionbus-parquet-cache-all"
+extras = ["all"]
+```
+
+[The GCS client](https://github.com/fsspec/gcsfs/blob/main/pyproject.toml)
+already depends on the HTTP libraries. Most additional dependencies beyond
+HTTP support come from Google authentication and storage. Check the generated
+Conda recipe and test both base and full installs in clean environments.
+Verify S3 availability in both distributions and check which GCS client
+versions resolve on Python 3.9 and 3.10 before promising full support there.
+
+Registering a site or searching a downloaded catalog must work without
+loading the clients for the URLs it contains. For example, a user can
+search a local catalog of HTTPS caches without installing the HTTP libraries.
+Only fetching a remote resource requires its transport. If a client is
+missing, report the specific install command at that point.
+
+Test the base install with optional clients absent, then test each transport
+independently. Check that a missing backend cannot prevent local reads or
+use of another configured backend.
+
+## Authentication
+
+**Configure authentication once per site.** All caches at that site inherit
+the same local authentication settings, including caches discovered on a
+later catalog refresh. The first version needs no per-cache overrides.
+
+For example, a user configures one HTTPS session for `site_a` at
+`https://data.example.org/`. The catalog, market data cache and reference
+cache under that root all use the session. Adding a research cache under
+the same root requires no new login or configuration.
+
+Delegate login, credential discovery, signing and renewal to standard clients
+or the caller's existing identity provider. The federation has no accounts
+or token store. Each endpoint enforces its own access rules. Finding a
+dataset in a catalog does not grant permission to read it.
+
+| Endpoint | Proposed default | Private access |
+| --- | --- | --- |
+| HTTP | Anonymous reads only | Use HTTPS for credentials. |
+| HTTPS | Anonymous reads | Supply a locally configured HTTP client for that origin. |
+| S3 | PyArrow's AWS credential discovery | Use the configured AWS identity or supply a configured filesystem. Opt into anonymous access for public buckets. |
+
+### Local configuration
+
+Associate the settings with the user's local site registration. The catalog
+uses the site's authentication by default and may also be public. For a site
+spanning HTTPS and S3, configure the HTTPS client and AWS identity once at
+the site level. Each transport uses its own authentication mechanism.
+
+Bind credentials locally to approved endpoints and cache roots. A catalog
+cannot select an AWS role, request a token or override a trusted endpoint.
+Do not forward credentials across origins on redirects. Keep tokens, keys,
+cookies and signed URLs out of catalogs, manifests, logs and persisted aliases.
+
+### Client choices
+
+- For S3, use [PyArrow S3FileSystem](https://arrow.apache.org/docs/python/generated/pyarrow.fs.S3FileSystem.html)
+  for metadata and Parquet reads. Let the AWS SDK handle request signing
+  and discover credentials from the environment, shared AWS files or an
+  instance role. Verify any required SSO profile with the deployed SDK
+  before promising support. Allow a caller-supplied filesystem for other setups.
+- For HTTPS, use [fsspec HTTPFileSystem](https://filesystem-spec.readthedocs.io/en/latest/_modules/fsspec/implementations/http.html)
+  with an [aiohttp session](https://docs.aiohttp.org/en/stable/client_advanced.html)
+  and [PyArrow's filesystem adapter](https://arrow.apache.org/docs/python/filesystems.html).
+  A caller can supply a session factory for Basic authentication, bearer
+  tokens or an existing token refresh mechanism. Keep TLS verification on.
+  No interactive login or OAuth flow is built into the cache library.
+
+Use the same endpoint-specific client for all requests to that endpoint,
+including metadata checks, manifests and Parquet byte ranges. Surface access
+denials without falling back to a directory scan or another cache.
+
+Verify that two caches and a newly discovered third cache under an approved
+site root use the same settings. Verify anonymous reads, denied access and a
+successful authenticated range read. Test a
+public catalog pointing to a private cache. Check that redirects and catalog
+entries pointing elsewhere cannot receive the original endpoint's credentials.
+
 ## Questions to settle
 
 1. How large and how frequently updated would a site catalog need to be
@@ -284,6 +392,19 @@ Corrupt `latest` and confirm that normal discovery reports the error. Retry
 with `ignore_latest=True` and verify the newest eligible snapshot is read
 even when an older selection was cached. Confirm the corrupt file is unchanged
 and a subsequent ordinary open still reports the error.
+
+### Hosted test environments
+
+Use a small synthetic cache on ionbus.info for HTTPS tests. **Try Cloudflare
+R2 Standard first for hosted S3-compatible testing.** Its [monthly free
+allowance](https://developers.cloudflare.com/r2/pricing/) should cover a small
+test cache. Use a private bucket with bucket-scoped read credentials.
+
+Keep the S3 endpoint in local configuration so the same tests can run against
+another provider if it offers better compatibility, lower costs or simpler
+setup. Verify AWS credentials and region handling separately on Amazon S3.
+
+### Read and publication tests
 
 Serve a dated and a non-dated dataset over HTTP with directory indexes disabled.
 Compare cold opens, repeated reads and explicit refreshes with 1, 1,000 and
