@@ -1121,3 +1121,29 @@ class TestInstalledModuleDataCleaner:
         assert isinstance(cleaner, DataCleaner)
         assert cleaner.__class__.__name__ == "ModuleCleaner"
         assert cleaner.min_price == 2.5
+
+
+@pytest.mark.parametrize(
+    "flags", ["{1: active, true: stale}", "{<<: {true: stale}, 1: active}"]
+)
+def test_yaml_key_collision_reports_file(temp_cache, flags):
+    path = temp_cache / "yaml" / "flags.yaml"
+    path.write_text(
+        f"datasets:\n  prices:\n    annotations:\n      flags: {flags}\n"
+    )
+    with pytest.raises(
+        ConfigurationError, match="Unsupported YAML key"
+    ) as caught:
+        load_yaml_file(path, temp_cache)
+    assert caught.value.config_file == str(path)
+    assert "line 4" in str(caught.value)
+
+
+def test_yaml_merged_annotation_keys(temp_cache):
+    path = temp_cache / "yaml" / "flags.yaml"
+    path.write_text(
+        "datasets:\n  prices:\n    source_class_name: TestSource\n"
+        '    annotations:\n      flags: {<<: {1: active}, "1": stale}\n'
+    )
+    config = load_yaml_file(path, temp_cache)["prices"]
+    assert config.annotations == {"flags": {1: "active", "1": "stale"}}

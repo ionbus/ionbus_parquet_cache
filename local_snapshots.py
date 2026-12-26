@@ -32,6 +32,22 @@ from ionbus_parquet_cache.snapshot_manifest import (
 )
 
 
+def check_snapshot_order(current: str | None, proposed: str) -> None:
+    """Reject a duplicate timestamp or a move backwards before writing."""
+    if current is None or proposed > current:
+        return
+    if proposed == current:
+        raise SnapshotPublishError(
+            f"Snapshot suffix collision: '{proposed}' is already current. "
+            "Two updates or imports can generate the same ID within the "
+            "same second. Wait a second and retry."
+        )
+    raise SnapshotPublishError(
+        f"Snapshot ID must increase. Proposed '{proposed}' is older "
+        f"than current '{current}'. Check the writer's clock."
+    )
+
+
 @contextmanager
 def staged_file(target: Path) -> Iterator[Path]:
     """Close the temporary file before replacement, including on Windows."""
@@ -77,7 +93,9 @@ class LocalSnapshots:
         return raw[:7].decode("ascii")
 
     def _ids(self) -> Iterator[str]:
-        pattern = re.compile(re.escape(self.name) + r"_([0-9A-Z]{7})\.parquet")
+        pattern = re.compile(
+            re.escape(self.name) + r"_([0-9A-Z]{7})\.parquet"
+        )
         directory = local_path(self.root, "_meta_data")
         if directory.is_dir():
             for path in directory.iterdir():
@@ -157,8 +175,7 @@ class LocalSnapshots:
         suffix = h["suffix"]
         target = self._manifest_path(suffix)
         previous = self.current_for_write()
-        if previous is not None and suffix <= previous:
-            raise SnapshotPublishError("Snapshot ID must increase")
+        check_snapshot_order(previous, suffix)
         for row in manifest.inventory.to_pylist():
             path = local_path(self.root, row["path"])
             if not path.is_file() or path.stat().st_size != row["size_bytes"]:
@@ -218,7 +235,8 @@ class LocalSnapshots:
                 expr = expr & (
                     field.is_null()
                     if value is None
-                    else field == pa.scalar(value, type=schema.field(key).type)
+                    else field
+                    == pa.scalar(value, type=schema.field(key).type)
                 )
             expressions.append(expr)
         return ds.FileSystemDataset.from_paths(
@@ -238,5 +256,7 @@ def to_pandas(table: pa.Table, date_col: str | None) -> pd.DataFrame:
     """Preserve pandas .dt access only for the designated calendar date."""
     frame = table.to_pandas()
     if date_col in table.column_names:
-        frame[date_col] = table[date_col].to_pandas(date_as_object=False).array
+        frame[date_col] = (
+            table[date_col].to_pandas(date_as_object=False).array
+        )
     return frame

@@ -16,7 +16,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
 from ionbus_utils.logging_utils import logger
 
 from ionbus_parquet_cache.dated_dataset import dpd_from_metadata_config
@@ -27,6 +26,7 @@ from ionbus_parquet_cache.exceptions import (
     ValidationError,
 )
 from ionbus_parquet_cache.layout_guard import check_legacy_cache
+from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
 from ionbus_parquet_cache.yaml_config import load_yaml_file
 
 # Fields that must not change between YAML config and stored metadata
@@ -234,7 +234,7 @@ def _run_create_from_yaml(
     """Execute update using a YAML configuration file."""
     # Read YAML to check for cache_dir
     with open(yaml_path) as f:
-        raw_yaml = yaml.safe_load(f)
+        raw_yaml = load_yaml_metadata(f)
 
     # Determine cache_dir: from YAML or default to parent of YAML file's dir
     if raw_yaml and "cache_dir" in raw_yaml:

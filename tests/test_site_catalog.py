@@ -97,7 +97,9 @@ def test_reference_site(tmp_path):
     assert row.Ticker.tolist() == ["ES"]
     assert row.Date.dt.day.tolist() == [2]
     calendar = stores["calendar"]
-    assert calendar.read_data(calendar.open()).Exchange.tolist() == ["Example"]
+    assert calendar.read_data(calendar.open()).Exchange.tolist() == [
+        "Example"
+    ]
     with pytest.raises(FileExistsError):
         build_reference_cache(site)
 

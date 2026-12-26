@@ -25,7 +25,8 @@ from ionbus_parquet_cache.dated_dataset import (
     dpd_config_for_metadata,
     dpd_from_config,
 )
-from ionbus_parquet_cache.exceptions import ConfigurationError
+from ionbus_parquet_cache.exceptions import ConfigurationError, ValidationError
+from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
 
 
 @dataclass
@@ -265,7 +266,9 @@ def load_yaml_file(
     logger.debug(f"Loading YAML config from {yaml_path}")
     try:
         with open(yaml_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = load_yaml_metadata(f)
+    except ValidationError as e:
+        raise ConfigurationError(str(e), config_file=str(yaml_path)) from e
     except yaml.YAMLError as e:
         raise ConfigurationError(
             f"Invalid YAML syntax in {yaml_path}: {e}",

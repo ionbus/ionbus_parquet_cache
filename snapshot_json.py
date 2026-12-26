@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
-from typing import Any
+from typing import Any, TextIO
 
 from ionbus_parquet_cache.exceptions import ValidationError
 
@@ -119,15 +119,15 @@ def loads(raw: bytes) -> Any:
         raise ValidationError(f"Invalid snapshot JSON: {exc}") from exc
 
 
-def load_yaml_metadata(text: str) -> Any:
+def load_yaml_metadata(text: str | TextIO) -> Any:
     """Validate raw mapping keys before YAML can merge True with 1."""
     import yaml
 
     class MetadataLoader(yaml.SafeLoader):
         def construct_mapping(self, node, deep=False):
+            # Inspect inline merge keys too, before dict construction.
+            self.flatten_mapping(node)
             for key_node, _ in node.value:
-                if key_node.tag == "tag:yaml.org,2002:merge":
-                    continue
                 key = self.construct_object(key_node, deep=deep)
                 if type(key) not in (int, str):
                     raise ValidationError(

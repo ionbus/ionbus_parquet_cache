@@ -33,7 +33,9 @@ def test_convert_and_continue(tmp_path, monkeypatch, grain, history):
     )
     old = tmp_path / "source"
     new = tmp_path / "dest"
-    d = DatedParquetDataset(cache_dir=old, name="prices", date_partition=grain)
+    d = DatedParquetDataset(
+        cache_dir=old, name="prices", date_partition=grain
+    )
     source = Prices(d)
     first = d.update(
         source,
@@ -207,7 +209,9 @@ def test_preflight_collects_all_errors_before_copy(tmp_path, monkeypatch):
     pq.write_table(pa.table({"x": [1]}), src)
     n = NonDatedParquetDataset(cache_dir=old, name="calendar")
     suffix = n.import_snapshot(
-        src, info={"annotations": {"bad": (1,)}}, provenance={"also_bad": (2,)}
+        src,
+        info={"annotations": {"bad": (1,)}},
+        provenance={"also_bad": (2,)},
     )
     before = contents(old)
 

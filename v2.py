@@ -18,7 +18,9 @@ from pydantic import PrivateAttr
 from ionbus_parquet_cache.bucketing import INSTRUMENT_BUCKET_COL
 from ionbus_parquet_cache.cache_registry import CacheRegistry as BaseRegistry
 from ionbus_parquet_cache.cache_registry import DatasetType
-from ionbus_parquet_cache.dated_dataset import DatedParquetDataset as BaseDated
+from ionbus_parquet_cache.dated_dataset import (
+    DatedParquetDataset as BaseDated,
+)
 from ionbus_parquet_cache.dated_dataset import (
     FileMetadata,
     SnapshotMetadata,
@@ -31,7 +33,11 @@ from ionbus_parquet_cache.exceptions import (
     SnapshotPublishError,
     ValidationError,
 )
-from ionbus_parquet_cache.local_snapshots import LocalSnapshots, to_pandas
+from ionbus_parquet_cache.local_snapshots import (
+    LocalSnapshots,
+    check_snapshot_order,
+    to_pandas,
+)
 from ionbus_parquet_cache.non_dated_dataset import (
     NonDatedParquetDataset as BaseNonDated,
 )
@@ -70,7 +76,9 @@ def _local_root(cache_dir: str | Path) -> Path:
 
 def _store(cache_dir: str | Path, name: str, kind: str) -> LocalSnapshots:
     path = name if kind == "dated" else f"non-dated/{name}"
-    return LocalSnapshots(local_path(_local_root(cache_dir), path), name, kind)
+    return LocalSnapshots(
+        local_path(_local_root(cache_dir), path), name, kind
+    )
 
 
 def _lineage(value: dict | None) -> SnapshotLineage | None:
@@ -298,8 +306,7 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
         return super().update(source, *args, **kwargs)
 
     def _validate_update_plan(self, plan: UpdatePlan) -> None:
-        if self.current_suffix and plan.suffix <= self.current_suffix:
-            raise SnapshotPublishError("Snapshot ID must increase")
+        check_snapshot_order(self.current_suffix, plan.suffix)
         root = self._store.root
         seen = set()
         for group in plan.groups.values():
@@ -387,7 +394,9 @@ class DatedParquetDataset(_LocalDataset, BaseDated):
         instruments=None,
     ):
         filters = self._build_instrument_filters(instruments, filters)
-        table = self.to_table(start_date, end_date, filters, columns, snapshot)
+        table = self.to_table(
+            start_date, end_date, filters, columns, snapshot
+        )
         return to_pandas(table, self.date_col)
 
 
@@ -404,7 +413,9 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
 
     def _pin(self, manifest: Manifest) -> None:
         super()._pin(manifest)
-        self._is_directory_snapshot = manifest.header.get("directory_snapshot")
+        self._is_directory_snapshot = manifest.header.get(
+            "directory_snapshot"
+        )
 
     def import_snapshot(self, source_path, info=None, provenance=None):
         self._before_write()
@@ -416,7 +427,11 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
         )
 
     def _import_with_id(
-        self, source: Path, suffix: str, attributes: dict, payload: dict | None
+        self,
+        source: Path,
+        suffix: str,
+        attributes: dict,
+        payload: dict | None,
     ):
         """Used by normal imports and the trusted converter."""
         store = self._store
@@ -426,11 +441,12 @@ class NonDatedParquetDataset(_LocalDataset, BaseNonDated):
             raise FileNotFoundError(source)
         if not source.is_file() and not source.is_dir():
             raise SnapshotPublishError(f"Invalid import source {source}")
-        if self.current_suffix and suffix <= self.current_suffix:
-            raise SnapshotPublishError("Snapshot ID must increase")
+        check_snapshot_order(self.current_suffix, suffix)
         target = local_path(store.root, f"_data/{suffix}")
         if os.path.lexists(target):
-            raise SnapshotPublishError(f"Destination already exists: {target}")
+            raise SnapshotPublishError(
+                f"Destination already exists: {target}"
+            )
         directory = source.is_dir()
         dataset = ds.dataset(
             source,
@@ -525,7 +541,11 @@ class CacheRegistry(BaseRegistry):
                     "Cannot combine alias:name and cache_name"
                 )
             cache_name, name = name.split(":", 1)
-            if cache_name not in self._caches or not cache_name or ":" in name:
+            if (
+                cache_name not in self._caches
+                or not cache_name
+                or ":" in name
+            ):
                 raise ValidationError(
                     "Unknown cache alias or malformed reference"
                 )

@@ -21,7 +21,9 @@ from ionbus_parquet_cache.snapshot_manifest import (
 )
 
 
-def _save(store: LocalSnapshots, path: str, table: pa.Table, **values) -> dict:
+def _save(
+    store: LocalSnapshots, path: str, table: pa.Table, **values
+) -> dict:
     target = store.root / path
     target.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(

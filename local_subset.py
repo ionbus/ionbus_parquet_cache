@@ -20,7 +20,6 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-import yaml
 from ionbus_utils.date_utils import date_partition_value, to_date
 from ionbus_utils.logging_utils import logger
 
@@ -49,6 +48,7 @@ from ionbus_parquet_cache.partition import (
 )
 from ionbus_parquet_cache.snapshot import generate_snapshot_suffix
 from ionbus_parquet_cache.snapshot_history import DateRange, SnapshotLineage
+from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
 from ionbus_parquet_cache.update_pipeline import (
     _arrow_date_range,
     _sort_table,
@@ -188,7 +188,7 @@ def load_subset_spec(spec_file: Path) -> dict[str, Any]:
     if not spec_file.exists():
         raise FileNotFoundError(f"Subset spec not found: {spec_file}")
     with spec_file.open(encoding="utf-8") as f:
-        payload = yaml.safe_load(f)
+        payload = load_yaml_metadata(f)
     if not isinstance(payload, dict):
         raise ValidationError(
             f"Subset spec must be a YAML mapping, "

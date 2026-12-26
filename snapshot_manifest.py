@@ -230,7 +230,9 @@ class Manifest:
             ):
                 raise ValidationError("Missing or invalid date partition key")
         buckets = h.get("num_instrument_buckets")
-        if (buckets is not None or INSTRUMENT_BUCKET_COL in fields.names) and (
+        if (
+            buckets is not None or INSTRUMENT_BUCKET_COL in fields.names
+        ) and (
             type(buckets) is not int
             or not 1 <= buckets <= 36**3
             or h.get("instrument_column") not in self.schema.names

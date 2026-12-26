@@ -252,7 +252,9 @@ def _source_records(dst: Path) -> dict:
         try:
             previous = json.loads(record.read_bytes())
         except ValueError as error:
-            raise SyncError(f"Invalid source file record: {record}") from error
+            raise SyncError(
+                f"Invalid source file record: {record}"
+            ) from error
         if not isinstance(previous, dict) or not all(
             isinstance(v, dict) for v in previous.values()
         ):
@@ -446,7 +448,11 @@ def sync_local(
     transfers = []
     for store in _sources(src, datasets):
         target = _store(dst, store.name, store.kind)
-        if independent and target.root.exists() and any(target.root.iterdir()):
+        if (
+            independent
+            and target.root.exists()
+            and any(target.root.iterdir())
+        ):
             raise SyncError(
                 "Independent pulls require a new destination dataset"
             )

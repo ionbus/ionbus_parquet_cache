@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow.dataset as pds
-import yaml
 from ionbus_utils.logging_utils import logger
 
 from ionbus_parquet_cache.exceptions import (
@@ -23,6 +22,7 @@ from ionbus_parquet_cache.exceptions import (
 from ionbus_parquet_cache.layout_guard import check_legacy_cache
 from ionbus_parquet_cache.non_dated_dataset import NonDatedParquetDataset
 from ionbus_parquet_cache.snapshot import generate_snapshot_suffix
+from ionbus_parquet_cache.snapshot_json import load_yaml_metadata
 
 
 def import_npd_main(args: list[str] | None = None) -> int:
@@ -278,7 +278,7 @@ def _load_yaml_mapping(path: Path, context: str) -> dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(f"{context} not found: {path}")
     with path.open() as f:
-        payload = yaml.safe_load(f)
+        payload = load_yaml_metadata(f)
     if not isinstance(payload, dict):
         raise ValidationError(
             f"{context} must be a YAML mapping, "

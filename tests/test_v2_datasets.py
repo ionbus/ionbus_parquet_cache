@@ -247,3 +247,26 @@ def test_failed_refresh_keeps_previous_data(tmp_path):
         == first
     )
     assert pointer.read_text() == "1H4DW09"
+
+
+def test_same_second_update_and_import(tmp_path, monkeypatch):
+    prices = DatedParquetDataset(cache_dir=tmp_path, name="prices")
+    first = prices.update(Prices(prices), end_date="2024-01-02")
+    monkeypatch.setattr(
+        "ionbus_parquet_cache.dated_dataset.generate_snapshot_suffix",
+        lambda: first,
+    )
+    with pytest.raises(SnapshotPublishError, match=f"{first}.*same second"):
+        prices.update(Prices(prices))
+    assert prices.read_data().Date.dt.day.tolist() == [1, 2]
+
+    src = tmp_path / "input.parquet"
+    pq.write_table(pa.table({"x": [1]}), src)
+    calendar = NonDatedParquetDataset(cache_dir=tmp_path, name="calendar")
+    monkeypatch.setattr(
+        "ionbus_parquet_cache.v2.generate_snapshot_suffix", lambda: first
+    )
+    calendar.import_snapshot(src)
+    with pytest.raises(SnapshotPublishError, match=f"{first}.*same second"):
+        calendar.import_snapshot(src)
+    assert calendar.read_data().x.tolist() == [1]

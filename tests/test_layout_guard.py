@@ -52,7 +52,9 @@ def test_legacy_commands_never_modify_v2(tmp_path):
     assert create_cache_main([str(config)]) == 1
     for src, dst in [(old, cache), (cache, old)]:
         for mode in ["push", "pull"]:
-            assert sync_cache_main([mode, str(src), str(dst), "--delete"]) == 1
+            assert (
+                sync_cache_main([mode, str(src), str(dst), "--delete"]) == 1
+            )
     with pytest.raises(SnapshotPublishError, match="1.x operation"):
         rename_cache(cache, "Daily_prices", "other")
     with pytest.raises(SnapshotPublishError, match="1.x operation"):

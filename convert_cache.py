@@ -41,7 +41,10 @@ def _convert_file(source: Path, target: Path, column: str) -> int:
     with pq.ParquetFile(source) as old:
         schema = old.schema_arrow
         count = old.metadata.num_rows
-        if column in schema.names and schema.field(column).type != pa.date32():
+        if (
+            column in schema.names
+            and schema.field(column).type != pa.date32()
+        ):
             schema = _date_schema(schema, column)
             with pq.ParquetWriter(target, schema, compression="zstd") as out:
                 for index in range(old.num_row_groups):
@@ -72,7 +75,9 @@ def _dated_metadata(root: Path, dest: Path, name: str, suffix: str):
         suffix,
     ):
         raise ValidationError(f"Invalid legacy metadata {meta_path}")
-    dataset = v2.DatedParquetDataset._from_config(dest, name, meta.yaml_config)
+    dataset = v2.DatedParquetDataset._from_config(
+        dest, name, meta.yaml_config
+    )
     for old in meta.files:
         old.path = old.path.replace("\\", "/")
         local_path(root / name, old.path)
@@ -83,15 +88,15 @@ def _dated_metadata(root: Path, dest: Path, name: str, suffix: str):
     return (
         dataset,
         meta.provenance,
-        dict(
-            files=meta.files,
-            schema=_date_schema(meta.schema, dataset.date_col),
-            cache_start_date=meta.cache_start_date,
-            cache_end_date=meta.cache_end_date,
-            yaml_config=meta.yaml_config,
-            lineage=meta.lineage,
-            suffix=suffix,
-        ),
+        {
+            "files": meta.files,
+            "schema": _date_schema(meta.schema, dataset.date_col),
+            "cache_start_date": meta.cache_start_date,
+            "cache_end_date": meta.cache_end_date,
+            "yaml_config": meta.yaml_config,
+            "lineage": meta.lineage,
+            "suffix": suffix,
+        },
     )
 
 
@@ -139,7 +144,9 @@ def _convert_dated(root: Path, dest: Path, name: str, ids: list[str]) -> None:
         )
         reopened = v2.DatedParquetDataset.open(dest, name)
         if reopened.pyarrow_dataset().count_rows() != count:
-            raise ValidationError(f"Row count mismatch for {name} at {suffix}")
+            raise ValidationError(
+                f"Row count mismatch for {name} at {suffix}"
+            )
         reopened.pyarrow_dataset().head(1)
 
 
@@ -183,7 +190,9 @@ def _discover(root: Path, all_snapshots: bool, datasets: list[str] | None):
         if not meta.is_dir():
             continue
         if (directory / "latest").exists() or any(meta.glob("*.parquet")):
-            raise ValidationError(f"Already contains v2 metadata: {directory}")
+            raise ValidationError(
+                f"Already contains v2 metadata: {directory}"
+            )
         ids = sorted(
             s
             for p in meta.iterdir()
@@ -201,7 +210,9 @@ def _discover(root: Path, all_snapshots: bool, datasets: list[str] | None):
             if (directory / "latest").exists() or (
                 directory / "_data"
             ).exists():
-                raise ValidationError(f"Already contains v2 data: {directory}")
+                raise ValidationError(
+                    f"Already contains v2 data: {directory}"
+                )
             pattern = re.compile(
                 re.escape(directory.name) + r"_([0-9A-Z]{7})(?:\.parquet)?"
             )
@@ -210,7 +221,9 @@ def _discover(root: Path, all_snapshots: bool, datasets: list[str] | None):
                 match = pattern.fullmatch(p.name)
                 if match:
                     if match[1] in snapshots:
-                        raise ValidationError(f"Duplicate legacy snapshot {p}")
+                        raise ValidationError(
+                            f"Duplicate legacy snapshot {p}"
+                        )
                     snapshots[match[1]] = p
             if snapshots:
                 if not all_snapshots:
@@ -235,6 +248,8 @@ def _preflight(
     Reload one snapshot at a time during conversion so full history does
     not require retaining every overlapping file inventory in memory.
     """
+    # Legacy pickle hooks can raise arbitrary exceptions. Collect them per
+    # snapshot and fail the entire preflight before any files are copied.
     problems = []
     for kind, groups, cls in (
         ("dated", dated, DatedParquetDataset),
@@ -257,7 +272,7 @@ def _preflight(
                         provenance = sidecar["provenance"]
                     for error in snapshot_json.validation_errors(header):
                         problems.append(f"{label}: {error}")
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     problems.append(f"{label}: {exc}")
                 try:
                     payload = legacy._read_provenance(provenance)
@@ -265,7 +280,7 @@ def _preflight(
                         {"provenance": payload}
                     ):
                         problems.append(f"{label}: {error}")
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     problems.append(f"{label} provenance: {exc}")
     if problems:
         raise ValidationError(

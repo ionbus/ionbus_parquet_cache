@@ -93,7 +93,9 @@ def test_invalid_path(path):
 
 @pytest.fixture
 def store(tmp_path):
-    return LocalSnapshots(tmp_path / "market=US" / "prices", "prices", "dated")
+    return LocalSnapshots(
+        tmp_path / "market=US" / "prices", "prices", "dated"
+    )
 
 
 def daily(store, suffix=FIRST, **kwargs):
@@ -178,7 +180,9 @@ def test_recovery_is_explicit(store, raw):
         store.open()
     assert store.open(FIRST).header["suffix"] == FIRST
     assert store.open(ignore_latest=True).header["suffix"] == FIRST
-    assert not pointer.exists() if raw is None else pointer.read_bytes() == raw
+    assert (
+        not pointer.exists() if raw is None else pointer.read_bytes() == raw
+    )
     store.repair_latest()
     assert store.latest() == FIRST
 
@@ -379,3 +383,15 @@ def test_yaml_rejects_keys_before_collision():
             snapshot_json.load_yaml_metadata(
                 f"flags: {{1: active, {key}: stale}}"
             )
+
+
+def test_snapshot_order_diagnostics(store):
+    current = daily(store, SECOND)
+    store.publish(current)
+    with pytest.raises(SnapshotPublishError, match=f"{SECOND}.*same second"):
+        store.publish(current)
+    with pytest.raises(
+        SnapshotPublishError, match=f"{FIRST}.*older.*{SECOND}"
+    ):
+        store.publish(daily(store, FIRST))
+    assert store.latest() == SECOND

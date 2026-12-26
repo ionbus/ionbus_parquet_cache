@@ -160,7 +160,9 @@ def read_catalog(
             actual = con.execute(
                 f"DESCRIBE SELECT {fields} FROM main.{name}"
             ).fetchall()
-            for (column, dtype, *_), expected in zip(actual, columns.values()):
+            for (column, dtype, *_), expected in zip(
+                actual, columns.values()
+            ):
                 if dtype.replace('"', "") != expected.replace('"', ""):
                     raise ValidationError(
                         f"Unexpected type for {name}.{column}"
