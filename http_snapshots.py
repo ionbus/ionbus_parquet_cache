@@ -28,7 +28,8 @@ async def _check_response(response, *, size=None):
         raise PermissionError(
             f"HTTP {response.status} for {response.url.path}"
         )
-    response.raise_for_status()
+    if response.status >= 400:
+        raise OSError(f"HTTP {response.status} for {response.url.path}")
     if response.headers.get("Content-Encoding", "identity") != "identity":
         raise ValidationError("HTTP cache objects require identity encoding")
     requested = response.request_info.headers.get("Range")
@@ -119,7 +120,7 @@ class HttpSnapshots(SnapshotReader):
     def _url(self, path):
         return self.root + "/" + quote(relative_path(path))
 
-    async def _get(self, path, limit):
+    async def _get(self, path, limit, output=None):
         session = await self._client.set_session()
         headers = {"Accept-Encoding": "identity"}
         if path == "latest":
@@ -130,6 +131,16 @@ class HttpSnapshots(SnapshotReader):
             allow_redirects=False,
             raise_for_status=_check_response,
         ) as response:
+            if output is not None:
+                remaining = limit
+                async for chunk in response.content.iter_chunked(1 << 20):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise ValidationError(
+                            f"Object larger than expected: {path}"
+                        )
+                    output.write(chunk)
+                return
             if limit is None:
                 return await response.read()
             result = bytearray()
@@ -140,10 +151,20 @@ class HttpSnapshots(SnapshotReader):
                 result.extend(chunk)
             return bytes(result)
 
-    def _read_bytes(self, path: str, *, limit: int | None = None) -> bytes:
+    def _request(self, path, limit, output=None):
+        from aiohttp import ClientError
         from fsspec.asyn import sync
 
-        return sync(self._client.loop, self._get, path, limit)
+        try:
+            return sync(self._client.loop, self._get, path, limit, output)
+        except ClientError as exc:
+            raise OSError(f"HTTP transfer failed for {path}") from exc
+
+    def _download(self, path, output, size):
+        self._request(path, size, output)
+
+    def _read_bytes(self, path: str, *, limit: int | None = None) -> bytes:
+        return self._request(path, limit)
 
     def _manifest_source(self, suffix: str) -> pa.NativeFile:
         try:

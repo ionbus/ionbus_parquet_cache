@@ -176,8 +176,34 @@ as shown for `calendar` to avoid probing the dated path.
 
 Hosted datasets are read-only. Normal reads stay pinned until `refresh()`
 or `registry.refresh_all()`. An explicit snapshot bypasses `latest` and
-leaves the pin unchanged. Discovery, summary across caches and sync
-remain local.
+leaves the pin unchanged. Discovery and summary across caches remain local.
+
+### Pull hosted snapshots for offline use
+
+```bash
+sync-cache pull https://example.org/market /data/copy --dataset Daily_prices --dry-run
+sync-cache pull https://example.org/market /data/copy --dataset Daily_prices
+sync-cache pull s3://example-bucket/market /data/copy --dataset calendar --kind non-dated
+```
+
+Name the datasets with `--dataset` or a [sync YAML mapping](docs/design/local_reference.md).
+Use `--snapshot 0T4DW00` to bypass `latest`. Neither operation requires
+listing. S3 also supports `--all-snapshots` with listing permission and
+`--anonymous` for public buckets. For a custom endpoint, pass a configured
+`filesystem=` to `ionbus_parquet_cache.local_sync.sync_local` in Python.
+HTTPS accepts `get_client=` there too.
+
+A pull stages new files in the system temporary directory and checks their
+sizes and checksums before publishing the original manifest and updating
+`latest` locally. Allow temporary space for the new files across all selected
+datasets. Existing data and provenance with matching paths and sizes are
+reused. Use `--verify` to download and recheck them against the manifest.
+A dry run reads metadata and provenance and skips data downloads unless
+you request verification.
+
+Hosted pulls include the snapshot's embedded metadata and referenced
+files. Separate `yaml/` and `code/` directories, push and `--delete` remain
+local-only.
 
 ## Multiple caches and sites
 

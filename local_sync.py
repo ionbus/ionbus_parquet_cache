@@ -1,4 +1,4 @@
-"""Sync independent local v2 caches after checking the entire selection."""
+"""Sync local v2 caches or pull hosted snapshots into a local cache."""
 
 from __future__ import annotations
 
@@ -8,12 +8,17 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ionbus_utils.file_utils import get_file_hash
 
 from ionbus_parquet_cache import snapshot_json
-from ionbus_parquet_cache.exceptions import ParquetCacheError, SyncError
+from ionbus_parquet_cache.exceptions import (
+    ParquetCacheError,
+    SnapshotNotFoundError,
+    SyncError,
+)
 from ionbus_parquet_cache.local_cleanup import (
     RetentionPlan,
     checked_history,
@@ -24,6 +29,11 @@ from ionbus_parquet_cache.local_snapshots import (
     _local_root,
     _store,
     staged_file,
+)
+from ionbus_parquet_cache.remote_sync import (
+    RemoteSource,
+    hosted,
+    prepare_remote,
 )
 from ionbus_parquet_cache.snapshot_manifest import (
     local_path,
@@ -71,13 +81,16 @@ class _Copy:
     size: int
     checksum: str
 
-    def needed(self, *, verify: bool, force: bool) -> bool:
+    def needed(
+        self, *, verify: bool, force: bool, local: bool = True
+    ) -> bool:
         exists = _exists(self.target)
-        _check_file(
-            self.source,
-            self.size,
-            self.checksum if verify or not exists else None,
-        )
+        if local:
+            _check_file(
+                self.source,
+                self.size,
+                self.checksum if verify or not exists else None,
+            )
         if not exists:
             return True
         if self.target.stat().st_size == self.size and (
@@ -86,7 +99,7 @@ class _Copy:
             return False
         if not force:
             raise SyncError(f"Size or checksum mismatch: {self.target}")
-        if not verify:
+        if local and not verify:
             _check_file(self.source, self.size, self.checksum)
         return True
 
@@ -156,6 +169,7 @@ def _plan(
     verify: bool,
     force: bool,
     grace_seconds: int | None,
+    remote: RemoteSource | None = None,
 ) -> _Transfer:
     dest.check_layout()
     current = max(dest._ids(), default=None)
@@ -181,6 +195,12 @@ def _plan(
         if suffix is None or suffix in ids:
             continue
         tip = source._manifest_path(suffix)
+        if remote:
+            try:
+                remote.manifest(suffix)
+            except SnapshotNotFoundError:
+                # A retired tip is allowed. Permission failures still stop sync.
+                pass
         if tip.is_file():
             if not _same_bytes(tip, dest._manifest_path(suffix)):
                 raise SyncError(
@@ -212,7 +232,9 @@ def _plan(
             print(snapshot_json.dumps(manifest.header).decode())
             _preview(manifest.header)
             if manifest.header.get("provenance"):
-                provenance = source.read_provenance(manifest)
+                provenance = (
+                    remote.reader if remote else source
+                ).read_provenance(manifest)
                 print(snapshot_json.dumps(provenance).decode())
                 _preview(provenance, "provenance")
         for ref in manifest.references():
@@ -231,7 +253,13 @@ def _plan(
     pending = []
     replacements = {}
     for relative, item in files.items():
-        if item.needed(verify=verify, force=force):
+        needed = item.needed(verify=verify, force=force, local=remote is None)
+        if remote and (verify or (needed and not preview)):
+            remote.download(relative, item.source, item.size)
+            _check_file(item.source, item.size, item.checksum)
+            if not needed or preview:
+                item.source.unlink()
+        if needed:
             pending.append(item)
             if item.target.exists():
                 replacements[relative] = item
@@ -342,6 +370,87 @@ def _check_write_paths(root: Path, selected: list[Path]) -> None:
             parent = parent.parent
 
 
+def _target(dst, store, mapping, targets):
+    name = mapping.get(store.name, store.name)
+    validate_dataset(name, store.kind)
+    if name.casefold() in _RESERVED:
+        raise SyncError(f"Reserved destination name {name}")
+    target = _store(dst, name, store.kind)
+    key = str(target.root.resolve()).casefold()
+    if key in targets:
+        raise SyncError(f"Duplicate destination: {target.root}")
+    targets.add(key)
+    return target
+
+
+def _pull_remote(
+    source,
+    dst,
+    *,
+    datasets,
+    snapshots,
+    all_snapshots,
+    force,
+    dry_run,
+    verify,
+    kind,
+    get_client,
+    filesystem,
+    anonymous,
+):
+    if not datasets:
+        raise SyncError(
+            "Hosted pulls require --dataset or a YAML dataset mapping"
+        )
+    if kind not in (None, "dated", "non-dated"):
+        raise SyncError("Expected dated or non-dated")
+    if source.startswith("s3://"):
+        if get_client is not None:
+            raise SyncError("get_client requires HTTPS")
+    elif filesystem is not None or anonymous:
+        raise SyncError("S3 options require an S3 cache")
+    mapping = datasets if isinstance(datasets, dict) else {}
+    problems = []
+    transfers = []
+    targets = set()
+    with TemporaryDirectory() as staging:
+        for index, name in enumerate(dict.fromkeys(datasets)):
+            try:
+                if name.casefold() in _RESERVED:
+                    raise SyncError(f"Reserved dataset name {name}")
+                remote, ids = prepare_remote(
+                    source,
+                    Path(staging) / str(index),
+                    name,
+                    kind=kind,
+                    snapshots=snapshots,
+                    all_snapshots=all_snapshots,
+                    get_client=get_client,
+                    filesystem=filesystem,
+                    anonymous=anonymous,
+                )
+                store = remote.staged
+                target = _target(dst, store, mapping, targets)
+                transfers.append(
+                    _plan(
+                        store,
+                        target,
+                        ids,
+                        history=bool(snapshots),
+                        preview=dry_run,
+                        verify=verify,
+                        force=force,
+                        grace_seconds=None,
+                        remote=remote,
+                    )
+                )
+            except (ParquetCacheError, OSError, ValueError) as exc:
+                problems.append(f"{name}: {exc}")
+        if problems:
+            raise SyncError("Sync preflight failed:\n" + "\n".join(problems))
+        return _finish(dst, transfers, [], dry_run)
+
+
 def sync_local(
     source: str | Path,
     destination: str | Path,
@@ -357,14 +466,20 @@ def sync_local(
     verify: bool = False,
     delete: bool = False,
     grace_seconds: int | None = None,
+    kind: str | None = None,
+    get_client=None,
+    filesystem=None,
+    anonymous: bool = False,
 ) -> list[Path]:
-    """Return the paths selected for transfer. A dry run creates no files."""
-    src = _local_root(source).resolve(strict=True)
+    """Sync to a local cache and return the selected destination paths.
+
+    Hosted sources require named datasets. Pull only snapshot references,
+    without the separate code and YAML directories. Use get_client for HTTPS
+    or filesystem/anonymous for S3. Dry runs leave the destination untouched.
+    """
     dst = _local_root(destination).resolve()
-    if not src.is_dir() or (dst.exists() and not dst.is_dir()):
+    if dst.exists() and not dst.is_dir():
         raise SyncError("Source and destination must be directories")
-    if src.is_relative_to(dst) or dst.is_relative_to(src):
-        raise SyncError("Source and destination must be separate cache roots")
     if mode not in ("push", "pull"):
         raise SyncError("Use pull or push")
     if snapshots and all_snapshots:
@@ -375,6 +490,37 @@ def sync_local(
         raise SyncError("--delete requires nonnegative --grace-seconds")
     if not delete and grace_seconds is not None:
         raise SyncError("--grace-seconds requires --delete")
+    if hosted(source):
+        if mode != "pull" or delete:
+            raise SyncError(
+                "Hosted sources support pull without --delete only"
+            )
+        return _pull_remote(
+            source,
+            dst,
+            datasets=datasets,
+            snapshots=snapshots,
+            all_snapshots=all_snapshots,
+            force=force,
+            dry_run=dry_run,
+            verify=verify,
+            kind=kind,
+            get_client=get_client,
+            filesystem=filesystem,
+            anonymous=anonymous,
+        )
+    if (
+        kind is not None
+        or get_client is not None
+        or filesystem is not None
+        or anonymous
+    ):
+        raise SyncError("Remote options require a hosted source")
+    src = _local_root(source).resolve(strict=True)
+    if not src.is_dir():
+        raise SyncError("Source and destination must be directories")
+    if src.is_relative_to(dst) or dst.is_relative_to(src):
+        raise SyncError("Source and destination must be separate cache roots")
     problems = []
     transfers = []
     mapping = datasets if isinstance(datasets, dict) else {}
@@ -382,15 +528,7 @@ def sync_local(
     targets = set()
     for store in _sources(src, names):
         try:
-            name = mapping.get(store.name, store.name)
-            validate_dataset(name, store.kind)
-            if name.casefold() in _RESERVED:
-                raise SyncError(f"Reserved destination name {name}")
-            target = _store(dst, name, store.kind)
-            key = str(target.root.resolve()).casefold()
-            if key in targets:
-                raise SyncError(f"Duplicate destination: {target.root}")
-            targets.add(key)
+            target = _target(dst, store, mapping, targets)
             ids = sorted(set(snapshots)) if snapshots else [store.latest()]
             if delete:
                 ids = sorted(checked_history(store))
@@ -416,6 +554,10 @@ def sync_local(
     )
     if problems:
         raise SyncError("Sync preflight failed:\n" + "\n".join(problems))
+    return _finish(dst, transfers, extras, dry_run)
+
+
+def _finish(dst, transfers, extras, dry_run):
     selected = [item.target for item in extras]
     for transfer in transfers:
         root = transfer.destination.root
@@ -483,7 +625,11 @@ def load_sync_config(path: Path) -> dict:
         root = config.get(key)
         if not isinstance(root, str) or not root.strip():
             raise SyncError(f"Missing or invalid {key}")
-        options[option] = path.parent / _local_root(root)
+        options[option] = (
+            root
+            if option == "source" and hosted(root)
+            else path.parent / _local_root(root)
+        )
     for key in ("include_yaml", "include_code"):
         enabled = config.get(key, True)
         if type(enabled) is not bool:
@@ -516,6 +662,17 @@ def main() -> None:
             help="Sync YAML with roots and dataset mappings",
         )
         cmd.add_argument("--datasets", "--dataset", nargs="+")
+        if mode == "pull":
+            cmd.add_argument(
+                "--kind",
+                choices=("dated", "non-dated"),
+                help="Hosted dataset type, bypassing automatic probing",
+            )
+            cmd.add_argument(
+                "--anonymous",
+                action="store_true",
+                help="Read a public S3 bucket without credentials",
+            )
         group = cmd.add_mutually_exclusive_group()
         group.add_argument("--snapshot", dest="snapshots", nargs="+")
         group.add_argument("--all-snapshots", action="store_true")

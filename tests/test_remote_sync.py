@@ -1,0 +1,191 @@
+"""Hosted pulls produce standalone local caches without remote listings."""
+
+import sys
+
+import pytest
+from pyarrow import fs
+
+from ionbus_parquet_cache import DatedParquetDataset, NonDatedParquetDataset
+from ionbus_parquet_cache.docs.design.build_reference_cache import (
+    build_reference_cache,
+)
+from ionbus_parquet_cache.exceptions import SyncError
+from ionbus_parquet_cache.local_sync import main, sync_local
+
+NAME = "Daily_prices"
+FIRST = "0T4DW00"
+LAST = "0T4DW01"
+
+
+@pytest.fixture
+def web(request):
+    pytest.importorskip("aiohttp")
+    pytest.importorskip("fsspec")
+    return request.getfixturevalue("object_server")
+
+
+def test_http_incremental(web, tmp_path):
+    url, root, requests, errors = web
+    dest = tmp_path / "copy"
+    pointer = f"/market/{NAME}/latest"
+    errors[pointer] = 403
+    sync_local(url, dest, datasets=[NAME], snapshots=[FIRST])
+    assert all(path != pointer for path, *_ in requests)
+    del errors[pointer]
+    requests.clear()
+    sync_local(url, dest, datasets=[NAME])
+    assert sum(path == pointer for path, *_ in requests) == 1
+    assert all("Date=2024-01-02" not in path for path, *_ in requests)
+    assert all(method != "HEAD" for _, method, _ in requests)
+    manifest = f"{NAME}/_meta_data/{LAST}.parquet"
+    assert (dest / manifest).read_bytes() == (root / manifest).read_bytes()
+    prices = DatedParquetDataset.open(dest, NAME)
+    assert sorted(prices.read_data().Close) == [100, 101]
+    assert prices.read_provenance()["source"] == "example"
+    requests.clear()
+    assert sync_local(url, dest, datasets=[NAME]) == []
+    assert [path for path, *_ in requests] == [pointer, f"/market/{manifest}"]
+    assert sync_local(url, dest, datasets=[NAME], snapshots=[FIRST]) == []
+    assert not prices.refresh()
+    data = next((dest / NAME).glob("Date=*/*.parquet"))
+    data.write_bytes(b"x" * data.stat().st_size)
+    assert sync_local(url, dest, datasets=[NAME]) == []
+    with pytest.raises(SyncError, match="checksum"):
+        sync_local(url, dest, datasets=[NAME], verify=True)
+    sync_local(url, dest, datasets=[NAME], verify=True, force=True)
+    assert data.read_bytes() == (root / data.relative_to(dest)).read_bytes()
+    (dest / manifest).write_bytes(b"x" * (dest / manifest).stat().st_size)
+    with pytest.raises(SyncError):
+        sync_local(url, dest, datasets=[NAME], force=True)
+
+
+def test_http_preflight(web, tmp_path, capsys):
+    url, root, requests, errors = web
+    dest = tmp_path / "dest"
+    assert sync_local(url, dest, datasets=[NAME], dry_run=True)
+    assert "WRITE Daily_prices/latest" in capsys.readouterr().out
+    assert not dest.exists()
+    assert not any("Date=" in path for path, *_ in requests)
+    sync_local(url, dest, datasets=[NAME], snapshots=[FIRST])
+    file = root / NAME / "Date=2024-01-03" / f"{LAST}.parquet"
+    file.write_bytes(b"x" * file.stat().st_size)
+    with pytest.raises(SyncError, match="checksum"):
+        sync_local(url, dest, datasets=["calendar", NAME])
+    assert not (dest / "non-dated").exists()
+    assert DatedParquetDataset.open(dest, NAME).current_suffix == FIRST
+    assert not (dest / NAME / "_meta_data" / f"{LAST}.parquet").exists()
+    errors[f"/market/{NAME}/latest"] = 503
+    with pytest.raises(SyncError, match="503"):
+        sync_local(url, dest, datasets=[NAME])
+    errors[f"/market/{NAME}/latest"] = 403
+    with pytest.raises(SyncError, match="403"):
+        sync_local(url, dest, datasets=[NAME])
+    with pytest.raises(SyncError, match="listing"):
+        sync_local(url, dest, datasets=["Quotes"], all_snapshots=True)
+
+
+def test_http_config(web, tmp_path, monkeypatch):
+    url, root, requests, errors = web
+    errors["/market/calendar/latest"] = 403
+    config = tmp_path / "pull.yaml"
+    config.write_text(
+        f"source_cache: {url}\ndest_cache: copy\ndatasets:\n  calendar:\n    dest_name: trading\n"
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sync-cache",
+            "pull",
+            "--config",
+            str(config),
+            "--kind",
+            "non-dated",
+        ],
+    )
+    main()
+    calendar = NonDatedParquetDataset.open(tmp_path / "copy", "trading")
+    assert calendar.read_data().Exchange.tolist() == ["Example"]
+    assert all("/non-dated/" in path for path, *_ in requests)
+
+
+def test_s3_history(tmp_path):
+    build_reference_cache(tmp_path / "bucket")
+    dest = tmp_path / "copy"
+    filesystem = fs.SubTreeFileSystem(str(tmp_path), fs.LocalFileSystem())
+    url = "s3://bucket/market"
+    sync_local(
+        url,
+        dest,
+        datasets={NAME: "prices"},
+        filesystem=filesystem,
+        all_snapshots=True,
+    )
+    prices = DatedParquetDataset.open(dest, "prices")
+    assert prices.current_suffix == LAST
+    assert prices.read_data(snapshot=FIRST).Close.tolist() == [100]
+    assert (
+        sync_local(
+            url,
+            dest,
+            datasets={NAME: "prices"},
+            filesystem=filesystem,
+            verify=True,
+        )
+        == []
+    )
+    old = (
+        tmp_path
+        / "bucket"
+        / "market"
+        / NAME
+        / "_meta_data"
+        / f"{FIRST}.parquet"
+    )
+    old.write_bytes(b"x" * old.stat().st_size)
+    with pytest.raises(SyncError, match="Conflicting manifest"):
+        sync_local(
+            url,
+            dest,
+            datasets={NAME: "prices"},
+            filesystem=filesystem,
+            all_snapshots=True,
+            force=True,
+        )
+
+
+@pytest.mark.skipif(not hasattr(fs, "S3FileSystem"), reason="No S3 client")
+def test_s3_no_listing(object_server, tmp_path):
+    url, root, requests, errors = object_server
+    client = fs.S3FileSystem(
+        anonymous=True,
+        endpoint_override=url.split("/")[2],
+        scheme="http",
+        region="us-east-1",
+    )
+    dest = tmp_path / "copy"
+    sync_local("s3://market", dest, datasets=[NAME], filesystem=client)
+    assert DatedParquetDataset.open(dest, NAME).to_table().num_rows == 2
+    with pytest.raises(SyncError, match="listing"):
+        sync_local(
+            "s3://market",
+            dest,
+            datasets=[NAME],
+            filesystem=client,
+            all_snapshots=True,
+        )
+
+
+def test_hosted_scope(tmp_path):
+    for options in (
+        {},
+        {"mode": "push", "datasets": [NAME]},
+        {
+            "datasets": [NAME],
+            "delete": True,
+            "all_snapshots": True,
+            "grace_seconds": 0,
+        },
+    ):
+        with pytest.raises(SyncError):
+            sync_local("https://example.org", tmp_path, **options)

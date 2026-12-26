@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from urllib.parse import unquote, urlsplit
@@ -94,6 +95,13 @@ class S3Snapshots(SnapshotReader):
 
     def _path(self, path: str) -> str:
         return f"{self.root}/{relative_path(path)}"
+
+    def _download(self, path, output, size):
+        key = self._path(path)
+        with _access(key), self.filesystem.open_input_file(key) as stream:
+            if stream.size() != size:
+                raise ValidationError(f"Unexpected object size: {key}")
+            shutil.copyfileobj(stream, output, length=1 << 20)
 
     def _read_bytes(self, path: str, *, limit: int) -> bytes:
         key = self._path(path)
