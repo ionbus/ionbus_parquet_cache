@@ -782,7 +782,8 @@ Apply the same rules to push and pull. Keep the following options independent.
 
 - `--verify` rechecks the selected files on both sides. By default trust
   immutable data and provenance with matching relative paths and sizes.
-  Always compare manifests for a shared ID, even when their sizes match.
+  Always compare manifests for a selected ID present on both sides, even
+  when their sizes match.
   Check new copies against their expected size and checksum.
 - `--force` explicitly chooses the source when a conflict can be resolved
   safely. It cannot bypass validation, overwrite a retained immutable
@@ -830,7 +831,10 @@ HTTP(S) access and pulls require no web server write API.
    supplied cache root, kind and name. For an entire site cache, enumerate
    its listed datasets from the catalog. Report when no inventory exists.
 2. Pin the requested ID or resolve `latest` once per dataset. Fetch the
-   complete manifest. A current or explicit snapshot pull needs no directory
+   complete manifest. Skip upstream manifests outside the selection, even
+   when the destination points to an older ID. Hosted pulls therefore omit
+   the local sync warning about superseded corrections.
+   A current or explicit snapshot pull needs no directory
    listing. For a full-history pull, list the retained manifests.
 3. Stage all referenced data files, provenance and artifacts locally.
    Include reused files regardless of filename suffix. Verify size and

@@ -187,8 +187,14 @@ sync-cache pull s3://example-bucket/market /data/copy --dataset calendar --kind 
 ```
 
 Name the datasets with `--dataset` or a [sync YAML mapping](docs/design/local_reference.md).
-Use `--snapshot 0T4DW00` to bypass `latest`. Neither operation requires
-listing. S3 also supports `--all-snapshots` with listing permission and
+By default a hosted pull fetches only the latest manifest and any missing
+files it references. Use `--snapshot 0T4DW00` to select a specific ID.
+Neither requires listing. The pull checks matching IDs for conflicts
+within the selection and keeps older local snapshots. It skips unselected
+upstream manifests, so it cannot warn about local corrections in those
+snapshots. Keep independent edits in a separate dataset.
+
+S3 also supports `--all-snapshots` with listing permission and
 `--anonymous` for public buckets. For a custom endpoint, pass a configured
 `filesystem=` to `ionbus_parquet_cache.local_sync.sync_local` in Python.
 HTTPS accepts `get_client=` there too.

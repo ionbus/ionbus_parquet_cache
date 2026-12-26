@@ -16,7 +16,6 @@ from ionbus_utils.file_utils import get_file_hash
 from ionbus_parquet_cache import snapshot_json
 from ionbus_parquet_cache.exceptions import (
     ParquetCacheError,
-    SnapshotNotFoundError,
     SyncError,
 )
 from ionbus_parquet_cache.local_cleanup import (
@@ -187,27 +186,21 @@ def _plan(
                 f"Destination {dest.name} is newer ({current} > {incoming})"
             )
 
-    # Check the previous tip on incremental pulls too. Older history is
-    # selected explicitly, so a normal pull need not scan the source.
-    # An interrupted publication can leave a newer manifest than latest.
     missing_at_source = None
-    for suffix in dict.fromkeys((current, pinned)):
-        if suffix is None or suffix in ids:
-            continue
-        tip = source._manifest_path(suffix)
-        if remote:
-            try:
-                remote.manifest(suffix)
-            except SnapshotNotFoundError:
-                # A retired tip is allowed. Permission failures still stop sync.
-                pass
-        if tip.is_file():
-            if not _same_bytes(tip, dest._manifest_path(suffix)):
-                raise SyncError(
-                    f"Conflicting manifest for {dest.name} at {suffix}"
-                )
-        elif suffix == pinned and incoming > suffix:
-            missing_at_source = suffix
+    if remote is None:
+        # Only local sync checks for corrections outside the selection.
+        # The newest local manifest can be ahead of an interrupted pointer.
+        for suffix in dict.fromkeys((current, pinned)):
+            if suffix is None or suffix in ids:
+                continue
+            tip = source._manifest_path(suffix)
+            if tip.is_file():
+                if not _same_bytes(tip, dest._manifest_path(suffix)):
+                    raise SyncError(
+                        f"Conflicting manifest for {dest.name} at {suffix}"
+                    )
+            elif suffix == pinned and incoming > suffix:
+                missing_at_source = suffix
 
     files = {}
     manifests = []

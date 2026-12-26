@@ -32,8 +32,11 @@ def test_http_incremental(web, tmp_path):
     sync_local(url, dest, datasets=[NAME], snapshots=[FIRST])
     assert all(path != pointer for path, *_ in requests)
     del errors[pointer]
+    old = f"/market/{NAME}/_meta_data/{FIRST}.parquet"
+    errors[old] = 403
     requests.clear()
     sync_local(url, dest, datasets=[NAME])
+    assert all(path != old for path, *_ in requests)
     assert sum(path == pointer for path, *_ in requests) == 1
     assert all("Date=2024-01-02" not in path for path, *_ in requests)
     assert all(method != "HEAD" for _, method, _ in requests)
@@ -45,7 +48,12 @@ def test_http_incremental(web, tmp_path):
     requests.clear()
     assert sync_local(url, dest, datasets=[NAME]) == []
     assert [path for path, *_ in requests] == [pointer, f"/market/{manifest}"]
+    with pytest.raises(SyncError, match="403"):
+        sync_local(url, dest, datasets=[NAME], snapshots=[FIRST], force=True)
+    del errors[old]
+    requests.clear()
     assert sync_local(url, dest, datasets=[NAME], snapshots=[FIRST]) == []
+    assert [path for path, *_ in requests] == [old]
     assert not prices.refresh()
     data = next((dest / NAME).glob("Date=*/*.parquet"))
     data.write_bytes(b"x" * data.stat().st_size)
@@ -164,8 +172,19 @@ def test_s3_no_listing(object_server, tmp_path):
         region="us-east-1",
     )
     dest = tmp_path / "copy"
+    pointer = root / NAME / "latest"
+    pointer.write_text(FIRST)
     sync_local("s3://market", dest, datasets=[NAME], filesystem=client)
-    assert DatedParquetDataset.open(dest, NAME).to_table().num_rows == 2
+    pointer.write_text(LAST)
+    old = f"/market/{NAME}/_meta_data/{FIRST}.parquet"
+    (root / NAME / "_meta_data" / f"{FIRST}.parquet").unlink()
+    errors[old] = 403
+    requests.clear()
+    sync_local("s3://market", dest, datasets=[NAME], filesystem=client)
+    assert all(path != old for path, *_ in requests)
+    prices = DatedParquetDataset.open(dest, NAME)
+    assert prices.to_table().num_rows == 2
+    assert prices.to_table(snapshot=FIRST).num_rows == 1
     with pytest.raises(SyncError, match="listing"):
         sync_local(
             "s3://market",
@@ -174,6 +193,19 @@ def test_s3_no_listing(object_server, tmp_path):
             filesystem=client,
             all_snapshots=True,
         )
+
+
+def test_remote_rollback_protection(web, tmp_path):
+    url, root, requests, errors = web
+    dest = tmp_path / "copy"
+    sync_local(url, dest, datasets=[NAME])
+    (root / NAME / "latest").write_text(FIRST)
+    requests.clear()
+    with pytest.raises(SyncError, match="newer"):
+        sync_local(url, dest, datasets=[NAME])
+    sync_local(url, dest, datasets=[NAME], force=True)
+    assert all(LAST not in path for path, *_ in requests)
+    assert DatedParquetDataset.open(dest, NAME).current_suffix == LAST
 
 
 def test_hosted_scope(tmp_path):

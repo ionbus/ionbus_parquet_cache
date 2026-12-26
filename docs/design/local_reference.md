@@ -255,14 +255,14 @@ intact. Manifest bytes and creation names survive the transfer.
 
 Preflight checks the selection before copying any files. A normal sync
 stops if the destination is newer. A shared snapshot ID must have identical
-manifest bytes. Sync checks the selected IDs and the current destination
+manifest bytes. Local sync checks the selected IDs and the current destination
 ID when available at the source. Use `--all-snapshots` for full history.
 
-Send corrections to the dataset provider. If the destination's current
-snapshot is absent from the source and sync would advance `latest`, both
-preview and sync warn. The source may have retired that snapshot, or it
-may contain local edits. Sync continues without merging changes. A normal
-pull retains the previous snapshot for rollback. Cleanup or `--delete` can
+Send corrections to the dataset provider. Local sync and preview warn
+when advancing `latest` if the destination's current snapshot is absent
+from the source. The source may have retired that snapshot, or the
+snapshot may contain local edits. Sync continues without merging changes.
+A normal pull retains the previous snapshot for rollback. Cleanup or `--delete` can
 retire it. Use a separate dataset name for independent local edits.
 
 Existing immutable data and provenance with matching relative paths and
