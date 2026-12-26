@@ -28,12 +28,19 @@ def main():
     refresh.add_argument(
         "--anonymous", action="store_true", help="Use anonymous S3 access"
     )
+    refresh.add_argument(
+        "--relocate",
+        metavar="SITE_ID",
+        help="Approve a new catalog address for an existing site",
+    )
     search = commands.add_parser(
         "search", help="Search offline by dataset name, description or tag"
     )
     search.add_argument("text")
     commands.add_parser("list", help="List imported caches and aliases")
     args = parser.parse_args()
+    if args.command == "refresh" and args.all and args.relocate is not None:
+        parser.error("--relocate requires one new catalog address")
     errors = (ParquetCacheError, OSError, ValueError, duckdb.Error)
     try:
         catalog = FederatedCatalog(args.catalog)
@@ -65,6 +72,7 @@ def main():
                 try:
                     site = catalog.refresh(
                         source,
+                        relocate=args.relocate,
                         anonymous=args.anonymous
                         and source.startswith("s3://"),
                     )

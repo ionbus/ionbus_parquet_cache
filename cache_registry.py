@@ -1171,19 +1171,22 @@ class CacheRegistry(_LegacyCacheRegistry):
         dataset_type=None,
         **options,
     ):
-        """Pull a named hosted dataset with the registered client and listing."""
+        """Pull a named dataset from a hosted cache or a local site listing."""
         from ionbus_parquet_cache.local_sync import sync_local
 
         name, alias, dtype = self._resolve(name, cache_name, dataset_type)
-        if alias not in self._remotes:
-            raise ValidationError("Choose a hosted cache by alias")
+        if alias not in self._remotes and alias not in self._sites:
+            raise ValidationError(
+                "Choose a hosted cache or catalog entry by alias"
+            )
+        client = self._remotes[alias][1] if alias in self._remotes else {}
         kind = dtype.value.replace("_", "-") if dtype else None
         return sync_local(
             self._caches[alias],
             destination,
             datasets=[name],
             kind=kind,
-            **self._remotes[alias][1],
+            **client,
             **options,
         )
 

@@ -261,6 +261,25 @@ sites. A failed refresh preserves that site's previous listings. Snapshot
 updates use the dataset's own `latest`, so daily reads and pulls do not
 require a catalog refresh.
 
+If a trusted site moves, supply the new catalog address and the existing
+site ID. For example, to move the site named `example`, run
+
+```bash
+federated-cache refresh https://new.example.org/catalog.duckdb --relocate example
+```
+
+In Python use `catalog.refresh(new_url, relocate="example")`. The site ID
+must match. A successful move preserves aliases and resolves unchanged
+relative cache paths under the new location. A failed move keeps the
+previous listings. Supply credentials separately for the new endpoint.
+
+`registry.pull("example_market:Daily_prices", "/data/copy")` also works
+when the catalog points to a local directory. Local pulls follow the
+usual local sync defaults, including cache-wide YAML and code. Pass
+`include_yaml=False, include_code=False` to omit those directories.
+The pull selects just the listed dataset kind and defaults to its latest
+snapshot.
+
 An explicit `CacheRegistry(catalog="my_sites.duckdb")` or
 `CacheRegistry.instance(catalog="my_sites.duckdb")` overrides the environment.
 The CLI equivalent is `federated-cache --catalog my_sites.duckdb list`.
@@ -273,8 +292,16 @@ to save a shorter alias or resolve a collision between generated aliases.
 Then use `us:Daily_prices`. Explicitly configured cache paths take precedence
 over automatic catalog aliases.
 
-Relative roots resolve under the catalog directory. A changed root or
-an address outside that directory needs an explicit `root=` on registration.
+Relative roots resolve under the catalog directory. For an address outside
+that directory or a changed cache address, explicitly approve a root.
+
+```python
+registry.catalog.register(registry, "example", "market", alias="us", root="/data/market")
+```
+
+The catalog remembers this choice across sessions while the site and its
+advertised cache address stay unchanged. Reapprove a custom root after
+relocation or a change to the listing.
 For hosted roots under the site directory, `registry.catalog.refresh(url, ...)`
 accepts `get_client=` for HTTPS and `filesystem=` or `anonymous=True` for S3.
 These settings stay in memory. Pass them directly to `register` when

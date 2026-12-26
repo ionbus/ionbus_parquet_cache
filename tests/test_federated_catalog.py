@@ -466,3 +466,143 @@ def test_catalog_retries_transient_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(duckdb, "connect", busy)
     assert len(catalog.search()) == 3
     assert attempts == [True, True]
+
+
+def test_site_relocation_preserves_alias_and_rebinds(tmp_path, monkeypatch):
+    from ionbus_parquet_cache.federated_cli import main
+
+    old = tmp_path / "old"
+    new = tmp_path / "new"
+    build_reference_cache(old)
+    build_reference_cache(new)
+    db = tmp_path / "offline.duckdb"
+    catalog = FederatedCatalog(db)
+    source = old / "catalog.duckdb"
+    target = new / "catalog.duckdb"
+    catalog.refresh(source)
+    catalog.register(CacheRegistry(), "example", "market", alias="us")
+    registry = CacheRegistry(catalog=db)
+    before = registry.get_dataset("us:Daily_prices")
+    with pytest.raises(ValidationError, match="another location"):
+        catalog.refresh(target)
+    export(target, site_id="wrong")
+    with pytest.raises(ValidationError, match="does not match"):
+        catalog.refresh(target, relocate="example")
+    assert registry.get_dataset("us:Daily_prices") is before
+    export(target)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "federated-cache",
+            "--catalog",
+            str(db),
+            "refresh",
+            str(target),
+            "--relocate",
+            "example",
+        ],
+    )
+    main()
+    assert catalog.status().source.tolist() == [str(target.resolve())]
+    assert catalog.caches().alias.tolist() == ["us"]
+    moved = registry.get_dataset("us:Daily_prices")
+    assert moved is not before
+    assert moved.cache_dir == (new / "market").resolve()
+    assert CacheRegistry(catalog=db).to_table("us:Daily_prices").num_rows == 2
+    with pytest.raises(ValidationError, match="another location"):
+        catalog.refresh(source)
+
+
+def test_saved_override_requires_unchanged_listing(tmp_path):
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    path = site / "catalog.duckdb"
+    external = "https://example.org/shared"
+    export(path, root=external)
+    db = tmp_path / "offline.duckdb"
+    catalog = FederatedCatalog(db)
+    catalog.refresh(path)
+    catalog.register(
+        CacheRegistry(), "example", "market", alias="us", root=site / "market"
+    )
+    export(path, root=external)
+    catalog.refresh(path)
+    registry = CacheRegistry(catalog=db)
+    assert registry.to_table("us:Daily_prices").num_rows == 2
+    export(path, root="different")
+    catalog.refresh(path)
+    with pytest.raises(ValidationError, match="root changed"):
+        registry.get_cache_path("us")
+    catalog.register(registry, "example", "market", root=site / "market")
+    assert CacheRegistry(catalog=db).to_table("us:calendar").num_rows == 1
+
+
+def test_local_pull_respects_catalog_kind(tmp_path):
+    from ionbus_parquet_cache import SnapshotNotFoundError
+
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    path = site / "catalog.duckdb"
+    root = site / "market"
+    name = "Daily_prices"
+    calendar = NonDatedParquetDataset(cache_dir=root, name=name)
+    calendar.import_snapshot(
+        next((root / "non-dated/calendar").rglob("data.parquet"))
+    )
+    rows = read_catalog(path)
+    rows["datasets"].append(
+        dict(
+            site_id="example",
+            cache_id="market",
+            name=name,
+            kind="non-dated",
+            relative_path=f"non-dated/{name}",
+        )
+    )
+    publish_catalog(
+        path,
+        site=rows["sites"][0],
+        caches=rows["caches"],
+        datasets=rows["datasets"],
+    )
+    catalog = FederatedCatalog(tmp_path / "offline.duckdb")
+    catalog.refresh(path)
+    registry = CacheRegistry(catalog=catalog)
+    dst = tmp_path / "copy"
+    ref = "example_market:Daily_prices"
+    registry.pull(ref, dst, dry_run=True)
+    assert not dst.exists()
+    registry.pull(ref, dst)
+    assert (dst / name / "latest").is_file()
+    assert not (dst / "non-dated").exists()
+    assert len(list((dst / name / "_meta_data").glob("*.parquet"))) == 1
+    only_calendar = tmp_path / "non_dated_copy"
+    registry.pull(ref, only_calendar, dataset_type=DatasetType.NON_DATED)
+    assert not (only_calendar / name).exists()
+    assert NonDatedParquetDataset.open(
+        only_calendar, name
+    ).read_data().Exchange.tolist() == ["Example"]
+    with pytest.raises(SnapshotNotFoundError, match="not listed"):
+        registry.pull("example_market:missing", dst)
+
+
+def test_saved_override_does_not_inherit_site_client(tmp_path):
+    build_reference_cache(tmp_path / "bucket")
+    client = fs.SubTreeFileSystem(str(tmp_path), fs.LocalFileSystem())
+    db = tmp_path / "offline.duckdb"
+    catalog = FederatedCatalog(db)
+    source = "s3://bucket/catalog.duckdb"
+    catalog.refresh(source, filesystem=client)
+    catalog.register(
+        CacheRegistry(),
+        "example",
+        "market",
+        alias="us",
+        root="s3://other/market",
+    )
+    reopened = FederatedCatalog(db)
+    reopened.refresh(source, filesystem=client)
+    registry = CacheRegistry(catalog=reopened)
+    assert registry.get_cache_path("us") == "s3://other/market"
+    assert registry._remotes["us"][1]["filesystem"] is None

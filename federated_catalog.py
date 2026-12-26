@@ -71,6 +71,46 @@ def _root(source, advertised, override):
     return str(resolved)
 
 
+def _default_root(source, advertised):
+    """An external address has no implicitly approved cache root."""
+    try:
+        return _root(source, advertised, None)
+    except ValidationError:
+        return None
+
+
+def _update_approvals(con, site, source, previous_source, caches):
+    """Compare against the previous export before replacing its listings."""
+    incoming = {row["cache_id"]: row["root_uri"] for row in caches}
+    saved = con.execute(
+        """SELECT a.cache_id, a.root, c.root_uri FROM cache_aliases a
+           LEFT JOIN caches c USING(site_id,cache_id)
+           WHERE a.site_id=? AND a.root IS NOT NULL""",
+        [site],
+    ).fetchall()
+    for cache, approved, advertised in saved:
+        replacement = None
+        if advertised is not None and incoming.get(cache) == advertised:
+            if previous_source == source:
+                continue
+            # An explicit move follows unchanged site-relative paths. Custom
+            # locations need fresh approval at the new site.
+            if approved == _default_root(previous_source, advertised):
+                replacement = _default_root(source, advertised)
+        con.execute(
+            "UPDATE cache_aliases SET root=? WHERE site_id=? AND cache_id=?",
+            [replacement, site, cache],
+        )
+
+
+def _site_version(con, site):
+    return con.execute(
+        """SELECT source, export_id, epoch_us(refreshed_at)
+           FROM site_imports WHERE site_id=?""",
+        [site],
+    ).fetchone()
+
+
 def _fetch(source, limit, get_client, filesystem, anonymous):
     if get_client is not None and not source.startswith("https://"):
         raise ValidationError("get_client requires HTTPS")
@@ -189,8 +229,9 @@ class FederatedCatalog:
         filesystem=None,
         anonymous=False,
         max_bytes=256 << 20,
+        relocate=None,
     ):
-        """Replace just this site's listings. Return its stable site ID."""
+        """Import a site. Pass its existing ID as relocate to approve a move."""
         source = _location(source)
         if hosted(source) and not urlsplit(source).path.strip("/"):
             raise ValidationError(
@@ -207,11 +248,21 @@ class FederatedCatalog:
                 "SELECT export_id, epoch_us(refreshed_at) FROM site_imports WHERE source=?",
                 [source],
             ).fetchone()
+            if relocate is not None:
+                original = _site_version(con, relocate)
+                if not original or original[0] == source:
+                    raise ValidationError(
+                        "Relocation requires an existing site and a new source"
+                    )
         try:
             rows = _fetch(
                 source, max_bytes, get_client, filesystem, anonymous
             )
             site = rows["sites"][0]["site_id"]
+            if relocate is not None and site != relocate:
+                raise ValidationError(
+                    "Relocation site ID does not match the new catalog"
+                )
             export = rows["export_info"][0]["export_id"]
             with self._connection(write=True) as con:
                 con.execute("BEGIN")
@@ -227,12 +278,23 @@ class FederatedCatalog:
                     raise ValidationError(
                         "Concurrent refresh completed. Retry this import."
                     )
-                if con.execute(
-                    "SELECT 1 FROM site_imports WHERE site_id=? AND source<>?",
-                    [site, source],
-                ).fetchone():
+                current = _site_version(con, site)
+                if relocate is not None:
+                    if current != original:
+                        raise ValidationError(
+                            "Site changed during relocation. Retry the move."
+                        )
+                    con.execute(
+                        "DELETE FROM site_imports WHERE source=?",
+                        [original[0]],
+                    )
+                elif current and current[0] != source:
                     raise ValidationError(
-                        "Site ID already registered at another location"
+                        "Site ID already registered at another location. Use --relocate SITE_ID to move it."
+                    )
+                if current:
+                    _update_approvals(
+                        con, site, source, current[0], rows["caches"]
                     )
                 for name in _TABLE_NAMES:
                     con.execute(f"DELETE FROM {name} WHERE site_id=?", [site])
@@ -258,7 +320,9 @@ class FederatedCatalog:
                         [source, site, export],
                     )
                 con.execute("COMMIT")
-                self._clients[site] = dict(
+                if relocate is not None:
+                    self._clients.pop((original[0], site), None)
+                self._clients[source, site] = dict(
                     get_client=get_client,
                     filesystem=filesystem,
                     anonymous=anonymous,
@@ -370,19 +434,26 @@ class FederatedCatalog:
             raise ValidationError(
                 "Alias already registered. Choose another alias."
             )
-        location = _root(source, advertised, root)
-        if old_root and old_root != location and root is None:
+        if saved and old_root is None and root is None:
             raise ValidationError(
-                "Cache root changed. Supply an approved root."
+                "Cache root changed. Supply an explicit root for approval."
             )
-        if root is None and not auth:
-            auth = self._clients.get(site_id, {})
+        if root is None and old_root is not None:
+            location = old_root
+        else:
+            location = _root(source, advertised, root)
+        if (
+            root is None
+            and not auth
+            and location == _default_root(source, advertised)
+        ):
+            auth = self._clients.get((source, site_id), {})
         listings = con.execute(
             "SELECT name, kind FROM datasets WHERE site_id=? AND cache_id=?",
             key,
         ).fetchall()
         registry._register_site(
-            alias, location, (source, site_id, cache_id), listings, auth
+            alias, location, (self.path, site_id, cache_id), listings, auth
         )
         if not save:
             return alias
@@ -397,5 +468,5 @@ class FederatedCatalog:
                 [alias, location, *key],
             )
             if alias != saved:
-                registry._forget_site(saved, (source, site_id, cache_id))
+                registry._forget_site(saved, (self.path, site_id, cache_id))
         return alias

@@ -285,24 +285,29 @@ def _plan(
     return transfer
 
 
-def _sources(root: Path, names: list[str] | None) -> list[LocalSnapshots]:
+def _sources(
+    root: Path, names: list[str] | None, selected_kind=None
+) -> list[LocalSnapshots]:
     stores = []
+    kinds = (selected_kind,) if selected_kind else ("dated", "non-dated")
     if names is None:
-        names = [
-            p.name
-            for p in root.iterdir()
-            if p.is_dir()
-            and p.name not in _RESERVED
-            and ((p / "latest").exists() or (p / "_meta_data").is_dir())
-        ]
+        names = []
+        if "dated" in kinds:
+            names.extend(
+                p.name
+                for p in root.iterdir()
+                if p.is_dir()
+                and p.name not in _RESERVED
+                and ((p / "latest").exists() or (p / "_meta_data").is_dir())
+            )
         folder = root / "non-dated"
-        if folder.is_dir():
+        if "non-dated" in kinds and folder.is_dir():
             names.extend(p.name for p in folder.iterdir() if p.is_dir())
     for name in dict.fromkeys(names):
         if name in _RESERVED:
             raise SyncError(f"Reserved dataset name {name}")
         found = False
-        for kind in ("dated", "non-dated"):
+        for kind in kinds:
             store = _store(root, name, kind)
             if store.root.is_dir():
                 stores.append(store)
@@ -395,8 +400,6 @@ def _pull_remote(
         raise SyncError(
             "Hosted pulls require --dataset or a YAML dataset mapping"
         )
-    if kind not in (None, "dated", "non-dated"):
-        raise SyncError("Expected dated or non-dated")
     if source.startswith("s3://"):
         if get_client is not None:
             raise SyncError("get_client requires HTTPS")
@@ -483,6 +486,8 @@ def sync_local(
         raise SyncError("--delete requires nonnegative --grace-seconds")
     if not delete and grace_seconds is not None:
         raise SyncError("--grace-seconds requires --delete")
+    if kind not in (None, "dated", "non-dated"):
+        raise SyncError("Expected dated or non-dated")
     if hosted(source):
         if mode != "pull" or delete:
             raise SyncError(
@@ -502,12 +507,7 @@ def sync_local(
             filesystem=filesystem,
             anonymous=anonymous,
         )
-    if (
-        kind is not None
-        or get_client is not None
-        or filesystem is not None
-        or anonymous
-    ):
+    if get_client is not None or filesystem is not None or anonymous:
         raise SyncError("Remote options require a hosted source")
     src = _local_root(source).resolve(strict=True)
     if not src.is_dir():
@@ -519,7 +519,7 @@ def sync_local(
     mapping = datasets if isinstance(datasets, dict) else {}
     names = list(datasets) if datasets is not None else None
     targets = set()
-    for store in _sources(src, names):
+    for store in _sources(src, names, kind):
         try:
             target = _target(dst, store, mapping, targets)
             ids = sorted(set(snapshots)) if snapshots else [store.latest()]
@@ -659,7 +659,7 @@ def main() -> None:
             cmd.add_argument(
                 "--kind",
                 choices=("dated", "non-dated"),
-                help="Hosted dataset type, bypassing automatic probing",
+                help="Select one dataset type, bypassing automatic probing",
             )
             cmd.add_argument(
                 "--anonymous",
