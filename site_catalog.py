@@ -1,0 +1,177 @@
+"""Local publication and validation of a single site's DuckDB catalog."""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+import duckdb
+
+from ionbus_parquet_cache.exceptions import ValidationError
+from ionbus_parquet_cache.snapshot_manifest import relative_path
+
+# Only these columns are selected, even if an export has additional tables.
+_TABLES = {
+    "export_info": {
+        "format_version": "VARCHAR",
+        "export_id": "VARCHAR",
+        "published_at": "TIMESTAMP",
+    },
+    "sites": {
+        "site_id": "VARCHAR",
+        "name": "VARCHAR",
+        "catalog_uri": "VARCHAR",
+    },
+    "caches": {
+        "site_id": "VARCHAR",
+        "cache_id": "VARCHAR",
+        "name": "VARCHAR",
+        "root_uri": "VARCHAR",
+    },
+    "datasets": {
+        "site_id": "VARCHAR",
+        "cache_id": "VARCHAR",
+        "kind": "VARCHAR",
+        "name": "VARCHAR",
+        "relative_path": "VARCHAR",
+        "description": "VARCHAR",
+        "tags": "VARCHAR[]",
+        "schema_summary": 'STRUCT("name" VARCHAR, "type" VARCHAR)[]',
+        "expected_frequency": "VARCHAR",
+        "expected_coverage": "VARCHAR",
+    },
+}
+
+
+def _check_rows(rows: dict[str, list[dict]]) -> None:
+    if len(rows["export_info"]) != 1 or len(rows["sites"]) != 1:
+        raise ValidationError("Expected one site and one export record")
+    info = rows["export_info"][0]
+    if (
+        info["format_version"] != "1.0"
+        or not info["export_id"]
+        or not info["published_at"]
+    ):
+        raise ValidationError("Invalid or unsupported catalog export")
+    site = rows["sites"][0]
+    if not all(site.values()):
+        raise ValidationError("Incomplete site identity")
+    caches = set()
+    for cache in rows["caches"]:
+        if (
+            not all(cache.values())
+            or cache["site_id"] != site["site_id"]
+            or cache["cache_id"] in caches
+        ):
+            raise ValidationError("Invalid or duplicate catalog cache")
+        caches.add(cache["cache_id"])
+    seen = set()
+    for row in rows["datasets"]:
+        key = row["cache_id"], row["kind"], row["name"]
+        if (
+            row["site_id"] != site["site_id"]
+            or row["cache_id"] not in caches
+            or row["kind"] not in ("dated", "non-dated")
+            or not row["name"]
+            or key in seen
+        ):
+            raise ValidationError("Invalid or duplicate catalog dataset")
+        relative_path(row["relative_path"])
+        seen.add(key)
+
+
+def read_catalog(
+    path: Path, *, max_bytes: int = 256 << 20, max_rows: int = 1_000_000
+) -> dict[str, list[dict[str, Any]]]:
+    """Read bounded core tables from a local export, never query a site view."""
+    if path.stat().st_size > max_bytes:
+        raise ValidationError("Catalog exceeds size limit")
+    result = {}
+    with duckdb.connect(str(path), read_only=True) as con:
+        con.execute("SET enable_external_access=false")
+        tables = {
+            name
+            for (name,) in con.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema='main' AND table_type='BASE TABLE'"
+            ).fetchall()
+        }
+        for name, columns in _TABLES.items():
+            if name not in tables:
+                raise ValidationError(f"Expected a base table named {name}")
+            fields = ", ".join(f'"{col}"' for col in columns)
+            actual = con.execute(
+                f"DESCRIBE SELECT {fields} FROM main.{name}"
+            ).fetchall()
+            for (column, dtype, *_), expected in zip(actual, columns.values()):
+                if dtype.replace('"', "") != expected.replace('"', ""):
+                    raise ValidationError(
+                        f"Unexpected type for {name}.{column}"
+                    )
+            count = con.execute(
+                f"SELECT count(*) FROM main.{name}"
+            ).fetchone()[0]
+            if count > max_rows:
+                raise ValidationError("Catalog exceeds row limit")
+            max_rows -= count
+            data = con.execute(f"SELECT {fields} FROM main.{name}").fetchall()
+            result[name] = [dict(zip(columns, row)) for row in data]
+    _check_rows(result)
+    return result
+
+
+def publish_catalog(
+    path: Path, *, site: dict, caches: list[dict], datasets: list[dict]
+) -> str:
+    """Build a standalone export and replace the served file only after validation."""
+    export_id = uuid.uuid4().hex
+    rows = {
+        "export_info": [
+            {
+                "format_version": "1.0",
+                "export_id": export_id,
+                "published_at": dt.datetime.now(dt.timezone.utc).replace(
+                    tzinfo=None
+                ),
+            }
+        ],
+        "sites": [site],
+        "caches": caches,
+        "datasets": datasets,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp).resolve() / "catalog.duckdb"
+        version = tuple(int(n) for n in duckdb.__version__.split(".")[:2])
+        with duckdb.connect() as con:
+            quoted = str(staged).replace("'", "''")
+            options = (
+                " (STORAGE_VERSION 'v1.0.0')" if version >= (1, 2) else ""
+            )
+            con.execute(f"ATTACH '{quoted}' AS site{options}")
+            con.execute("USE site")
+            con.execute("BEGIN")
+            for name, columns in _TABLES.items():
+                fields = ", ".join(
+                    f'"{col}" {dtype}' for col, dtype in columns.items()
+                )
+                con.execute(f"CREATE TABLE {name} ({fields})")
+                if rows[name]:
+                    params = ", ".join("?" for _ in columns)
+                    con.executemany(
+                        f"INSERT INTO {name} VALUES ({params})",
+                        [
+                            [row.get(col) for col in columns]
+                            for row in rows[name]
+                        ],
+                    )
+            con.execute("COMMIT")
+            con.execute("CHECKPOINT site")
+        if read_catalog(staged)["export_info"][0]["export_id"] != export_id:
+            raise ValidationError("Catalog validation failed")
+        os.replace(staged, path)
+    return export_id
