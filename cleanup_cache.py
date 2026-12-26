@@ -198,45 +198,44 @@ def _run_cleanup(
 
         # Sort by suffix (oldest first)
         snapshots = sorted(snapshots, key=lambda s: s["suffix"])
-        current = snapshots[-1]
-
+        # Files can outlive the snapshot that originally wrote them.
+        # Decide retention before planning any deletions, including when
+        # --snapshot removes a version in the middle of the history.
+        retained_files: set[Path] = set()
+        expired = []
         logger.info(f"{name}:")
-        for snap in snapshots:
-            is_current = snap == current
+        for index, snap in enumerate(snapshots):
             suffix = snap["suffix"]
-
-            # Check if this snapshot should be deleted
-            should_delete = False
-
-            if snapshot_suffix and suffix == snapshot_suffix:
-                should_delete = True
-            elif (
-                keep_last
-                and snapshots.index(snap) < len(snapshots) - keep_last
-            ):
-                should_delete = True
-            elif cutoff_date and snap.get("created_at"):
-                if snap["created_at"] < cutoff_date:
-                    should_delete = True
-
-            if is_current:
-                logger.info(f"  {suffix} <- current snapshot")
-            elif should_delete:
-                size = snap.get("size", 0)
-                total_size += size
-                size_str = format_size(size)
-                logger.info(
-                    f"  {suffix}: {len(snap.get('files', []))} files, "
-                    f"{size_str} reclaimable"
+            is_current = index == len(snapshots) - 1
+            if not is_current and (
+                suffix == snapshot_suffix
+                or (keep_last and index < len(snapshots) - keep_last)
+                or (
+                    cutoff_date
+                    and snap["created_at"]
+                    and snap["created_at"] < cutoff_date
                 )
-                files_to_delete.extend(snap.get("files", []))
-                files_to_delete.extend(snap.get("sidecars", []))
-                # Also delete metadata file
-                meta_file = snap.get("meta_file")
-                if meta_file:
-                    files_to_delete.append(meta_file)
-            else:
-                logger.info(f"  {suffix}: {len(snap.get('files', []))} files")
+            ):
+                expired.append(snap)
+                continue
+            retained_files.update(snap["files"])
+            label = " <- current snapshot" if is_current else ""
+            logger.info(f"  {suffix}: {len(snap['files'])} files{label}")
+
+        # Count files shared by multiple expired snapshots only once.
+        scheduled: set[Path] = set()
+        for snap in expired:
+            reclaim = set(snap["files"]) - retained_files - scheduled
+            scheduled.update(reclaim)
+            paths = [snap["meta_file"], *snap["sidecars"], *sorted(reclaim)]
+            paths = [path for path in paths if path.is_file()]
+            files_to_delete.extend(paths)
+            size = sum(path.stat().st_size for path in paths)
+            total_size += size
+            logger.info(
+                f"  {snap['suffix']}: {len(paths)} files, "
+                f"{format_size(size)} reclaimable"
+            )
 
     # Process NPDs
     for name, snapshots in npd_snapshots.items():
@@ -286,9 +285,7 @@ def _run_cleanup(
 
         # Generate cleanup script
         if older_than_days or keep_last or snapshot_suffix:
-            script_path = _generate_cleanup_script(
-                cache_path, files_to_delete
-            )
+            script_path = _generate_cleanup_script(cache_path, files_to_delete)
             logger.info(
                 f"\nWrote cleanup script: {script_path}\n"
                 "Review the script, then run it to delete files."
@@ -299,7 +296,12 @@ def _run_cleanup(
     # Find orphans if requested
     if find_orphans:
         orphans = _find_orphaned_files(
-            cache_path, dpd_snapshots, npd_snapshots
+            cache_path,
+            dpd_snapshots,
+            npd_snapshots,
+            dataset_names=dataset_names,
+            dpd_only=dpd_only,
+            npd_only=npd_only,
         )
         if orphans:
             total_size = sum(f.stat().st_size for f in orphans if f.exists())
@@ -658,27 +660,26 @@ def _discover_dpd_snapshots(
             except ValueError:
                 created_at = None
 
-            # Find associated data files
-            files = list(item.rglob(f"*_{suffix}.parquet"))
-            sidecars: list[Path] = []
+            # Never guess dependencies from a filename. If a snapshot
+            # cannot be read, cleanup cannot safely identify unused files.
             try:
                 metadata = SnapshotMetadata.from_pickle(meta_file)
-                if metadata.provenance is not None:
-                    sidecar = (
-                        item
-                        / "_provenance"
-                        / f"{name}_{suffix}.provenance.pkl.gz"
-                    )
-                    if sidecar.exists():
-                        sidecars.append(sidecar)
-            except Exception as e:
-                logger.warning(
-                    f"Skipping provenance sidecar discovery for {meta_file}: {e}"
-                )
+                files = []
+                for fm in metadata.files:
+                    relative = Path(fm.path)
+                    if relative.anchor or ".." in relative.parts:
+                        raise ValueError(f"Invalid dataset path: {fm.path}")
+                    files.append(item / relative)
+            except Exception as exc:
+                raise ValueError(f"Cannot read {meta_file}: {exc}") from exc
 
-            size = sum(
-                f.stat().st_size for f in files + sidecars if f.exists()
-            )
+            sidecars: list[Path] = []
+            if metadata.provenance is not None:
+                sidecar = (
+                    item / "_provenance" / f"{name}_{suffix}.provenance.pkl.gz"
+                )
+                if sidecar.exists():
+                    sidecars.append(sidecar)
 
             snapshots.append(
                 {
@@ -686,7 +687,7 @@ def _discover_dpd_snapshots(
                     "meta_file": meta_file,
                     "files": files,
                     "sidecars": sidecars,
-                    "size": size,
+                    "size": sum(fm.size_bytes for fm in metadata.files),
                     "created_at": created_at,
                 }
             )
@@ -779,6 +780,10 @@ def _find_orphaned_files(
     cache_path: Path,
     dpd_snapshots: dict[str, list[dict[str, Any]]],
     npd_snapshots: dict[str, list[dict[str, Any]]],
+    *,
+    dataset_names: list[str] | None = None,
+    dpd_only: bool = False,
+    npd_only: bool = False,
 ) -> list[Path]:
     """Find files not referenced by any snapshot."""
     # Collect all known files
@@ -840,7 +845,17 @@ def _find_orphaned_files(
         if suffix not in known_npd_suffixes.get(dataset_name, set()):
             orphans.append(f)
 
-    return orphans
+    def in_scope(path: Path) -> bool:
+        parts = path.relative_to(cache_path).parts
+        if parts[0] == "non-dated":
+            return not dpd_only and (
+                not dataset_names or parts[1] in dataset_names
+            )
+        return not npd_only and (
+            not dataset_names or parts[0] in dataset_names
+        )
+
+    return [path for path in orphans if in_scope(path)]
 
 
 def _generate_cleanup_script(cache_path: Path, files: list[Path]) -> Path:

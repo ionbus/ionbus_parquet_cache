@@ -87,7 +87,7 @@ These are mandatory behaviors for the initial implementation:
     augment snapshots but do not define them; an NPD snapshot exists by its
     suffixed file or directory, not by optional info/provenance sidecars.
 - Snapshot publish is atomic: readers either see the old snapshot or the new snapshot, never a partial state.
-- Single-writer: a DPD must only be updated by one process at a time. Concurrent updates to the same DPD are not supported and may corrupt the cache. `use_update_lock` defaults to `False`; when set to `True`, `DatedParquetDataset.update()` enforces a local `<name>_update.lock` file written at the start of every update and removed on completion (success or failure). If a lock already exists, the update raises `UpdateLockedError` with the locking host, PID, age, and instructions for clearing it (`dpd.clear_update_lock(force=True)` or `rm <lock_path>`). The lock file is created atomically (exclusive open) to avoid race conditions on filesystems shared by the writers. Stale locks from crashed processes can be cleared via `clear_update_lock(force=False)`, which checks whether the locking PID is still alive on the local host before deleting. Lock file location defaults to the dataset directory but can be overridden via `lock_dir` (useful when the local dataset directory is read-only). `gs://` lock dirs are rejected until GCS-backed locking exists. Local lock files do not provide a global lock across VMs or GCS sync jobs.
+- **One responsible writer per dataset.** Writers may update different datasets in the same cache concurrently. Serialize all mutations of a given dataset, including sync into it and execution of cleanup scripts. Concurrent updates to the same DPD are not supported and may corrupt the cache. `use_update_lock` defaults to `False`; when set to `True`, `DatedParquetDataset.update()` enforces a local `<name>_update.lock` file written at the start of every update and removed on completion (success or failure). If a lock already exists, the update raises `UpdateLockedError` with the locking host, PID, age, and instructions for clearing it (`dpd.clear_update_lock(force=True)` or `rm <lock_path>`). The lock file is created atomically (exclusive open) to avoid race conditions on filesystems shared by the writers. Stale locks from crashed processes can be cleared via `clear_update_lock(force=False)`, which checks whether the locking PID is still alive on the local host before deleting. Lock file location defaults to the dataset directory but can be overridden via `lock_dir` (useful when the local dataset directory is read-only). `gs://` lock dirs are rejected until GCS-backed locking exists. Local lock files do not provide a global lock across VMs or GCS sync jobs.
 - Snapshot ids are monotonic: later updates must produce lexicographically larger suffix ids. (With single-writer, second-granularity timestamps are sufficient. If a new snapshot would have the same timestamp as the current snapshot, the update fails with "snapshot will be duplicated." This is extremely unlikely in practice.)
 - Partition values are virtual: partition columns are injected from snapshot metadata/path and are not required in parquet payload columns.
 - A failed update must not change the current snapshot.
@@ -4442,7 +4442,13 @@ Manages disk usage by removing old snapshots and trimming data.
 | **Snapshot cleanup** | `--older-than`, `--keep-last`, `--snapshot`, `--find-orphans` | Analysis only - generates delete script, no immediate changes |
 | **Trim** | `--keep-days`, `--before-date` | **Write operation** - immediately mutates cache, generates delete/undo scripts |
 
-**Snapshot cleanup** is safe to run anytime. It analyzes the cache and
+**Snapshot cleanup** determines data file dependencies from each dated
+snapshot's metadata. Only files referenced by expired snapshots and by
+no retained snapshot may be reclaimed with those expired snapshots.
+Unreadable metadata stops analysis. Regenerate the script if the dataset
+changes before execution.
+
+The command analyzes the cache and
 writes a script (`.sh` on Linux/Mac, `.bat` on Windows) for you to review
 and run manually. No changes are made until you run the script.
 

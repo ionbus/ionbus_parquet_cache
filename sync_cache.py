@@ -26,7 +26,6 @@ from ionbus_parquet_cache.cleanup_cache import (
     _discover_dpd_snapshots,
     _discover_npd_snapshots,
 )
-from ionbus_parquet_cache.dated_dataset import SnapshotMetadata
 from ionbus_parquet_cache.exceptions import ConfigurationError, SyncError
 from ionbus_parquet_cache.snapshot import extract_suffix_from_filename
 from ionbus_parquet_cache.sync_function_runner import (
@@ -725,22 +724,7 @@ def _collect_selected_local_snapshots(
 
 def _local_dpd_snapshot_files(snap: dict) -> list[Path]:
     """Return local files that belong to a DPD snapshot."""
-    files = [snap["meta_file"]] + list(snap.get("files", []))
-    metadata = SnapshotMetadata.from_pickle(snap["meta_file"])
-    if metadata.provenance is None:
-        return files
-
-    # Provenance sync is intentionally convention-based. Even if metadata
-    # points elsewhere, sync-cache only copies the standard snapshot sidecar.
-    dataset_dir = snap["meta_file"].parent.parent
-    provenance_path = (
-        dataset_dir
-        / "_provenance"
-        / f"{metadata.name}_{metadata.suffix}.provenance.pkl.gz"
-    )
-    if provenance_path.exists():
-        files.append(provenance_path)
-    return files
+    return [snap["meta_file"], *snap["files"], *snap["sidecars"]]
 
 
 def _local_npd_snapshot_files(snap: dict) -> list[Path]:
@@ -1027,7 +1011,8 @@ def _local_sync_pairs_from_selected(
                 )
                 pairs.append((item, str(rel).replace("\\", "/")))
 
-    return pairs
+    # Incremental snapshots can reference the same source file.
+    return list(dict.fromkeys(pairs))
 
 
 def _sync_function_targets_from_selected(

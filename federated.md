@@ -7,6 +7,15 @@ A user can search across downloaded catalogs while offline. Once the user select
 a dataset, the reader can go directly to its cache, even if the site's catalog
 publisher is offline. A cache can still operate without joining a federation.
 
+## One responsible writer per dataset
+
+**Each dataset has exactly one responsible writer.** Writers may update
+different datasets in the same cache at the same time. The owner serializes
+all changes to its dataset, including updates, imports, incoming syncs,
+cleanup, rename, trim, undo and pointer repair. Schedule these operations
+so they never overlap. The optional local update lock does not coordinate
+all these operations or protect remote destinations.
+
 ## Three independent update schedules
 
 | Scope | Owner and contents | When to publish |
@@ -22,7 +31,7 @@ the site directory, the calendar, or any user's local search database.
 
 ### Expected delivery and actual coverage
 
-**Publishing a snapshot never triggers a DuckDB catalog update.** This holds
+**Publishing a snapshot never triggers a catalog update.** This holds
 for routine deliveries, late arrivals, corrections and backfills. A cache
 can publish snapshots even when the catalog publisher is offline.
 
@@ -44,28 +53,26 @@ old prices without extending coverage, so its publication time alone cannot
 answer that question.
 
 Keep the current suffix, actual data dates, row counts and last successful
-data update out of both DuckDB catalogs. Catalog sync times describe only
-when the user retrieved the listings. If a publisher changes the expected
+data update out of both the site export and local search database.
+Catalog sync times describe only when the user retrieved the listings. If a publisher changes the expected
 schedule, include that change in the next catalog publication.
 
 ## Searching across sites
 
 ### One published file per site, one combined file per user
 
-For the first version, each trusted site publishes a self-contained
-`catalog.duckdb` describing its own caches and datasets. The user configures
-the site URLs. A local sync imports each catalog into one `federation.duckdb`.
+Each site publishes one downloadable catalog. The user configures the site
+URLs and combines the listings into one local database for offline search.
 No site needs to know which other sites the user follows.
 
-```text
-site_a/catalog.duckdb  (3 caches) ──┐
-                                   ├── local federation.duckdb
-site_b/catalog.duckdb  (2 caches) ──┘   (2 sites, 5 caches, all dataset listings)
-```
+**Format open for discussion.** Parquet suits a flat export with one row
+per dataset and repeated site and cache fields. SQLite and DuckDB can each
+carry multiple tables in a single file, including caches with no datasets.
+The local search engine can be chosen independently of the exchange format.
+DuckDB is already available and can query Parquet directly.
 
-The directory and cache catalogs are logical tables in the same file.
-Each site export contains one site row, one row per cache, and one row
-per dataset in each cache. The local file combines those same tables.
+The logical tables below describe the information to preserve regardless
+of how it travels.
 
 - `sites(site_id, name, catalog_uri)`
 - `caches(site_id, cache_id, name, root_uri)`
@@ -121,7 +128,9 @@ shorter alias such as `market`. If two pairs produce the same alias, require a
 distinct alias before registering the second. Never silently redirect an existing
 alias. A catalog refresh can update the root URI for the same pair.
 
-- `Daily_prices` follows the existing cache search order.
+- `Daily_prices` follows the existing cache search order. Importing a site
+  never adds its caches to that order. A miss must make no network requests
+  to imported sites. The colon explicitly selects a federated cache.
 - `market:Daily_prices` searches only the cache registered as `market`. An unknown
   alias or missing dataset must not fall back to another cache.
 - Both forms keep the registry's dated-first default and explicit type filter.
@@ -170,7 +179,7 @@ The entire file contains the current **snapshot ID** (the existing suffix).
 
 Allow a trailing newline and validate the ID against the seven-character
 base-36 format in [snapshot.py](snapshot.py). No directory listing or
-DuckDB refresh is needed. If the ID matches the reader's loaded snapshot,
+catalog refresh is needed. If the ID matches the reader's loaded snapshot,
 the freshness check ends here.
 
 For a dated dataset the existing metadata path follows directly from the ID,
@@ -193,8 +202,11 @@ A single cache can contain datasets with and without `latest`.
 - For non-dated datasets, scan the dataset directory for snapshot files and
   directories using the existing selection rules.
 
-Reading an older cache never creates `latest`. Writers can introduce it on
-a subsequent publication once all writers for that dataset maintain it.
+Reading an older cache never creates `latest`. The next publication writes it
+automatically. No opt-in or migration flag is required. For closed historical
+caches, provide an optional maintenance operation to scan each dataset and
+create missing pointers without publishing new snapshots. A check mode can
+also report stale pointers for repair. Production writers run current software.
 Keep staged files outside the paths matched by legacy discovery so a scan
 cannot select an unpublished snapshot.
 
@@ -218,33 +230,34 @@ instead of treating them as missing files.
 
 ### When should a write change `latest`?
 
-Proposed rule: `latest` identifies the snapshot a reader gets by default.
-Writing snapshot files and changing that default are separate decisions.
+**After every successful publication, `latest` equals the greatest eligible
+snapshot timestamp ID.** Reading this file saves a scan. A scan and a pointer
+read must agree. Keep unpublished versions outside discovery paths.
 
-| Operation | Change `latest`? |
+| Operation | Pointer behavior |
 | --- | --- |
-| Publish the first snapshot or a routine update | Yes, after the snapshot is complete. |
-| Restate old prices or backfill missing dates in the current dataset | Yes, publish a new snapshot that includes the correction and retains subsequent data. |
-| Restore missing files for an older snapshot from an identical backup | No. |
-| Import or sync a historical snapshot for explicit reads | No, even if it has a higher ID. |
-| Stage a snapshot for review or abandon a failed write | No. |
+| First publish, routine update, restatement, backfill, trim or NPD import | Write the new greatest ID. |
+| Sync | Use the greatest eligible ID at the destination. Never skip a changed pointer based on byte length. |
+| Copy an older snapshot or restore identical files | Leave the pointer alone if the greatest ID is unchanged. |
+| Roll back published data | Publish the old contents under a new, greater ID. |
+| Undo a trim | Restore the prior eligible set and its greatest ID. |
 
 ### Publication and reads
 
-1. Finish writing the data files and immutable manifest at the destination.
-2. Only for publication, verify under writer coordination that the current
-   ID still matches the expected starting ID, then atomically replace `latest`
-   as the final step. If another update won, stop and reconcile the changes.
-   Apply this rule independently at each sync destination.
-3. A reader resolves the pointer once and pins the suffix for the read.
-   A caller specifying a suffix can fetch that manifest directly.
-4. Revalidate the pointer on an explicit freshness check. With an ETag,
-   [If-None-Match](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/If-None-Match)
-   allows an unchanged pointer to return 304. This still takes a round trip.
-   Configure intermediaries to revalidate the pointer. Cache immutable files by version.
-5. Cleanup must preserve the current version and allow time for in-flight
-   reads of older versions. Publish a separate history index if users need
-   to browse old snapshots over HTTP.
+1. The responsible writer stages files outside discovery paths. Write all
+   referenced data first, including files reused from earlier versions, then
+   the immutable public manifest when applicable.
+2. For a dated cache using legacy metadata, publish the gzip pickle under its
+   final name only when complete. For a non-dated cache, expose the completed
+   snapshot file or directory. On a manifest-only site, publish the completed
+   manifest before updating the pointer.
+3. Replace `latest` last. If interrupted after a version becomes discoverable
+   but before the pointer changes, the writer must reconcile it with discovery
+   on recovery. Readers without listing access rely on the publisher to repair it.
+4. Pin the selected ID for the read. Fetch `latest` on an explicit refresh.
+   A reader requesting a particular ID can open that snapshot directly.
+5. Cleanup protects all files referenced by retained versions. Allow time for
+   readers of replaced versions to finish before removing their files.
 
 ## HTTP(S) first, S3 next
 
@@ -258,12 +271,25 @@ work through the actual hosting service. Test for a 206 response and correct
 bytes. Decide whether to allow whole-file downloads when ranges are ignored.
 Prefer HTTPS. Plain HTTP requires a trusted network or separate integrity checks.
 
-Existing snapshot metadata uses Python pickle. [Unpickling untrusted data can
-execute code](https://docs.python.org/3/library/pickle.html). Publish validated,
-data-only manifests for federation. Restrict file references to the configured
-cache root. For independent publishers, consider Parquet catalog tables imported
-into a locally created DuckDB database. Keep downloaded native databases limited
-to trusted sources.
+### Snapshot metadata and source code
+
+Preserve the gzip pickle per snapshot for trusted Python workflows. A
+site-registered dataset uses a versioned, language-independent manifest
+over every transport, including GCS. Never unpickle data from a site.
+[Python's pickle documentation](https://docs.python.org/3/library/pickle.html)
+explains the risk of executing code during deserialization.
+
+Generate the manifest from the same snapshot as the pickle. Include dataset
+name and kind, ID, coverage where applicable, schema, typed partitions and
+relative file paths with sizes and checksums. Validate paths under the
+dataset root. A trusted publisher can export existing snapshots without
+rerunning the source.
+
+Keep the transformation logic inspectable. Allow the publisher to include
+a versioned source link or reviewed source text as provenance. Treat it as
+documentation and never execute it on read. Select public fields explicitly
+so credentials, private initialization arguments and machine-specific paths
+stay out of the export.
 
 ## Optional dependencies
 
@@ -414,7 +440,7 @@ Check that an interrupted publish leaves the previous version readable and
 that a stale catalog can still open a newly published snapshot at a known path.
 
 Publish a routine update, a late delivery and a backfill. Verify that neither
-DuckDB file is rewritten and that the backfill can change the current suffix
+catalog file is rewritten and that the backfill can change the current suffix
 without advancing the last covered date.
 
 Restate an old date in the current dataset and verify the new default retains

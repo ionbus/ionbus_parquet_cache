@@ -591,7 +591,7 @@ class DatedParquetDataset(ParquetDataset):
             A pyarrow.dataset.Dataset object.
 
         Raises:
-            SnapshotNotFoundError: If no data files exist.
+            SnapshotNotFoundError: If any local data file is missing.
         """
         # Build dataset from file list (FileMetadata objects)
         # For GCS, trust the metadata — files listed in the snapshot were
@@ -610,8 +610,12 @@ class DatedParquetDataset(ParquetDataset):
         else:
             for fm in metadata.files:
                 full_path = self.dataset_dir / fm.path  # type: ignore[operator]
-                if full_path.exists():
-                    existing_files.append(fm)
+                if not full_path.is_file():
+                    raise SnapshotNotFoundError(
+                        f"Snapshot '{suffix}' is missing data file {full_path}",
+                        dataset_name=self.name,
+                    )
+                existing_files.append(fm)
 
         if not existing_files:
             raise SnapshotNotFoundError(

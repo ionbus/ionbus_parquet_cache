@@ -604,6 +604,12 @@ Authentication uses [Application Default Credentials](https://cloud.google.com/d
 
 ## Updating Data
 
+**Assign one responsible writer to each dataset.** Different writers can
+update different datasets in the same cache concurrently. Never overlap
+writes to the same dataset. Coordinate updates, imports, syncs into the
+dataset, trims and cleanup scripts through its owner. The optional local
+update lock covers only cooperating dated updates.
+
 Use the CLI tools to update datasets. This keeps updates separate from your reading code.
 
 There are three common CLI tools for creating or updating cache data:
@@ -1325,7 +1331,7 @@ previous update was killed before it could clean up — safe to delete manually.
 
 ### Update lock
 
-`update()` writes a `<name>_update.lock` file at the start of every run and
+With `use_update_lock=True`, `update()` writes a `<name>_update.lock` file and
 removes it on completion. If a second process tries to update the same dataset
 while a lock exists, it raises `UpdateLockedError` immediately with the locking
 host, PID, age, and instructions for clearing it:
@@ -1552,6 +1558,11 @@ Analyze disk usage and generate cleanup scripts. Snapshot cleanup generates scri
 without modifying the cache. Trim mode (`--keep-days`, `--before-date`) renames files
 immediately (marking them for deletion) but requires running the generated script to
 actually delete them.
+
+For dated snapshots, cleanup protects every Parquet file referenced by
+any retained snapshot, including files written during earlier updates.
+Regenerate old cleanup scripts with the fixed version before running them.
+If the dataset changes after analysis, regenerate the script.
 
 Generated scripts use the naming pattern `_cleanup_{suffix}.bat/.sh` where
 `{suffix}` is a 7-character base-36 timestamp (e.g., `_cleanup_1H4DW00.bat`).
