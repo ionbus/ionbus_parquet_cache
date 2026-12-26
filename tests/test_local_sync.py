@@ -462,3 +462,139 @@ def test_force_rejects_redirected_code_writes(source, tmp_path):
     with pytest.raises(SyncError, match="destination directory"):
         sync_local(source, dest, force=True)
     assert _files(dest) == before
+
+
+DELETE = {"delete": True, "all_snapshots": True, "grace_seconds": 0}
+
+
+@pytest.mark.parametrize("mode", ["push", "pull"])
+def test_delete_after_publication(source, tmp_path, mode, capsys):
+    dest = tmp_path / "dest"
+    mapping = {NAME: "renamed"}
+    sync_local(source, dest, datasets=mapping, snapshots=[FIRST])
+    store = v2._store(source, NAME, "dated")
+    store._manifest_path(FIRST).unlink()
+    target = v2._store(dest, "renamed", "dated")
+    sidecar = target.root / f"_provenance/{FIRST}.json"
+    assert sidecar.is_file()
+    for folder in ("code", "yaml", "other_dataset"):
+        path = dest / folder / "local"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("keep")
+    before = _files(dest)
+    options = dict(DELETE, datasets=mapping, mode=mode)
+    sync_local(source, dest, dry_run=True, **options)
+    assert _files(dest) == before
+    output = capsys.readouterr().out
+    assert f"DELETE renamed/_meta_data/{FIRST}.parquet" in output
+    assert f"DELETE renamed/_provenance/{FIRST}.json" in output
+    sync_local(source, dest, **options)
+    assert set(target._ids()) == {LAST}
+    assert not sidecar.exists()
+    assert target.read_data(target.open()).Close.tolist() == [100, 101]
+    for folder in ("code", "yaml", "other_dataset"):
+        assert (dest / folder / "local").read_text() == "keep"
+
+
+def test_delete_waits_for_grace_after_switch(source, tmp_path, capsys):
+    import os
+
+    dest = tmp_path / "dest"
+    sync_local(source, dest, datasets=[NAME], snapshots=[FIRST])
+    target = v2._store(dest, NAME, "dated")
+    v2._store(source, NAME, "dated")._manifest_path(FIRST).unlink()
+    pointer = target.root / "latest"
+    os.utime(pointer, (1, 1))
+    options = dict(DELETE, grace_seconds=3600, datasets=[NAME])
+    sync_local(source, dest, dry_run=True, **options)
+    assert f"DEFER {NAME} {FIRST}" in capsys.readouterr().out
+    sync_local(source, dest, **options)
+    assert target.latest() == LAST
+    assert set(target._ids()) == {FIRST, LAST}
+    os.utime(pointer, (1, 1))
+    sync_local(source, dest, **options)
+    assert set(target._ids()) == {LAST}
+
+
+@pytest.mark.parametrize("broken", ["source", "dest"])
+def test_delete_preflights_all_history(source, tmp_path, broken):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, datasets=[NAME], all_snapshots=True)
+    if broken == "dest":
+        v2._store(source, NAME, "dated")._manifest_path(FIRST).unlink()
+    root = source if broken == "source" else dest
+    v2._store(root, NAME, "dated")._manifest_path(FIRST).write_bytes(b"bad")
+    before = _files(dest)
+    with pytest.raises(SyncError):
+        sync_local(
+            source, dest, datasets=["Quotes", NAME], force=True, **DELETE
+        )
+    assert _files(dest) == before
+
+
+def test_delete_waits_for_all_writes(source, tmp_path, monkeypatch):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, datasets=[NAME], all_snapshots=True)
+    v2._store(source, NAME, "dated")._manifest_path(FIRST).unlink()
+    before = _files(dest)
+
+    def fail(item):
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(local_sync._Copy, "copy", fail)
+    with pytest.raises(OSError, match="interrupted"):
+        sync_local(source, dest, datasets=[NAME, "Quotes"], **DELETE)
+    assert _files(dest) == before
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"delete": True, "grace_seconds": 0},
+        {"delete": True, "snapshots": [FIRST], "grace_seconds": 0},
+        {"delete": True, "all_snapshots": True},
+        dict(DELETE, grace_seconds=-1),
+        {"grace_seconds": 0},
+    ],
+)
+def test_delete_requires_complete_history_and_grace(
+    source, tmp_path, options
+):
+    dest = tmp_path / "dest"
+    with pytest.raises(SyncError):
+        sync_local(source, dest, **options)
+    assert not dest.exists()
+
+
+def test_delete_unique_data_and_preserve_later_history(tmp_path):
+    from ionbus_parquet_cache.tests.test_local_snapshots import daily
+
+    source = tmp_path / "source"
+    dest = tmp_path / "dest"
+    upstream = v2._store(source, NAME, "dated")
+    replica = v2._store(dest, NAME, "dated")
+    upstream.publish(daily(upstream, LAST))
+    replica.publish(daily(replica, FIRST))
+    expired = replica.root / next(replica.open().references())["path"]
+    for suffix in ("1H4DW02", "1H4DW03"):
+        replica.publish(daily(replica, suffix))
+    with pytest.raises(SyncError, match="newer"):
+        sync_local(source, dest, **DELETE)
+    sync_local(source, dest, force=True)
+    assert expired.exists()
+    sync_local(source, dest, force=True, **DELETE)
+    assert not expired.exists()
+    assert set(replica._ids()) == {LAST, "1H4DW02", "1H4DW03"}
+    assert replica.latest() == "1H4DW03"
+
+
+def test_delete_rejects_incomplete_listing(source, tmp_path):
+    dest = tmp_path / "dest"
+    sync_local(source, dest, **DELETE)
+    upstream = v2._store(source, NAME, "dated")
+    manifest = upstream._manifest_path(FIRST)
+    manifest.rename(manifest.with_name("legacy_" + manifest.name))
+    before = _files(dest)
+    with pytest.raises(SyncError, match="Unrecognized manifest"):
+        sync_local(source, dest, **DELETE)
+    assert _files(dest) == before

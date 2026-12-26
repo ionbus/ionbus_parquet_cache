@@ -13,6 +13,11 @@ from ionbus_utils.file_utils import get_file_hash
 
 from ionbus_parquet_cache import snapshot_json
 from ionbus_parquet_cache.exceptions import ParquetCacheError, SyncError
+from ionbus_parquet_cache.local_cleanup import (
+    RetentionPlan,
+    checked_history,
+    plan_retention,
+)
 from ionbus_parquet_cache.local_snapshots import LocalSnapshots, staged_file
 from ionbus_parquet_cache.snapshot_manifest import (
     local_path,
@@ -91,6 +96,7 @@ class _Transfer:
     files: list[_Copy]
     manifests: list[_Copy]
     latest: str | None
+    retention: RetentionPlan | None = None
 
     def apply(self) -> None:
         for item in self.files:
@@ -142,6 +148,7 @@ def _plan(
     preview: bool,
     verify: bool,
     force: bool,
+    grace_seconds: int | None,
 ) -> _Transfer:
     dest.check_layout()
     current = max(dest._ids(), default=None)
@@ -219,9 +226,26 @@ def _plan(
     if replacements:
         _check_replacements(dest, replacements)
     latest = max(current, incoming) if current else incoming
-    return _Transfer(
+    transfer = _Transfer(
         dest, pending, manifests, latest if latest != pinned else None
     )
+    if grace_seconds is not None:
+        # A forced transfer to a newer destination can fill older gaps,
+        # but the source has no authority over history beyond its own tip.
+        expired = {
+            suffix for suffix in dest._ids() if suffix < incoming
+        } - set(ids)
+        transfer.retention = plan_retention(
+            dest,
+            expired,
+            grace_seconds=grace_seconds,
+            incoming_tip=incoming,
+            incoming_files={
+                item.target: (item.size, item.checksum)
+                for item in files.values()
+            },
+        )
+    return transfer
 
 
 def _sources(root: Path, names: list[str] | None) -> list[LocalSnapshots]:
@@ -315,6 +339,8 @@ def sync_local(
     force: bool = False,
     dry_run: bool = False,
     verify: bool = False,
+    delete: bool = False,
+    grace_seconds: int | None = None,
 ) -> list[Path]:
     """Return the paths selected for transfer. A dry run creates no files."""
     src = _local_root(source).resolve(strict=True)
@@ -327,6 +353,12 @@ def sync_local(
         raise SyncError("Use pull or push")
     if snapshots and all_snapshots:
         raise SyncError("Select explicit snapshots or all snapshots")
+    if delete and not all_snapshots:
+        raise SyncError("--delete requires --all-snapshots")
+    if delete and (grace_seconds is None or grace_seconds < 0):
+        raise SyncError("--delete requires nonnegative --grace-seconds")
+    if not delete and grace_seconds is not None:
+        raise SyncError("--grace-seconds requires --delete")
     problems = []
     transfers = []
     mapping = datasets if isinstance(datasets, dict) else {}
@@ -344,7 +376,9 @@ def sync_local(
                 raise SyncError(f"Duplicate destination: {target.root}")
             targets.add(key)
             ids = sorted(set(snapshots)) if snapshots else [store.latest()]
-            if all_snapshots:
+            if delete:
+                ids = sorted(checked_history(store))
+            elif all_snapshots:
                 ids = sorted(set(ids).union(store._ids()))
             transfers.append(
                 _plan(
@@ -355,6 +389,7 @@ def sync_local(
                     preview=dry_run,
                     verify=verify,
                     force=force,
+                    grace_seconds=grace_seconds,
                 )
             )
         except (ParquetCacheError, OSError, ValueError) as exc:
@@ -374,14 +409,28 @@ def sync_local(
         if transfer.latest is not None:
             selected.append(root / "latest")
     _check_write_paths(dst, selected)
+    removals = []
+    for transfer in transfers:
+        plan = transfer.retention
+        if plan is not None:
+            removals.extend(plan.removals)
+            if dry_run:
+                for suffix in sorted(plan.deferred):
+                    print(
+                        f"DEFER {transfer.destination.name} {suffix} (reader grace)"
+                    )
     if dry_run:
         for path in selected:
             print(f"WRITE {path.relative_to(dst)}")
+        for path in removals:
+            print(f"DELETE {path.relative_to(dst)}")
     else:
         for item in extras:
             item.copy()
         for transfer in transfers:
             transfer.apply()
+        for path in removals:
+            path.unlink()
     return selected
 
 
@@ -446,6 +495,16 @@ def main() -> None:
         group.add_argument("--snapshot", dest="snapshots", nargs="+")
         group.add_argument("--all-snapshots", action="store_true")
         cmd.add_argument("--dry-run", action="store_true")
+        cmd.add_argument(
+            "--delete",
+            action="store_true",
+            help="Retire destination history absent from --all-snapshots after publication",
+        )
+        cmd.add_argument(
+            "--grace-seconds",
+            type=int,
+            help="Reader grace required with --delete",
+        )
         cmd.add_argument(
             "--verify",
             action="store_true",

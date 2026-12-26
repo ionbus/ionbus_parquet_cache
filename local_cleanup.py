@@ -20,6 +20,7 @@ class RetentionPlan:
 
 
 def _regular_file(root: Path, path: Path):
+    path.relative_to(root)
     parent = path
     while parent != root:
         if parent.is_symlink():
@@ -30,40 +31,82 @@ def _regular_file(root: Path, path: Path):
     return path.stat()
 
 
+def checked_history(store: LocalSnapshots) -> set[str]:
+    """Require a complete local listing and a consistent current pointer."""
+    root = store.root
+    metadata = root / "_meta_data"
+    if (
+        root.is_symlink()
+        or metadata.is_symlink()
+        or (store.kind == "non-dated" and root.parent.is_symlink())
+    ):
+        raise ValidationError(f"Linked dataset or metadata directory: {root}")
+    current = store.current_for_write()
+    ids = set(store._ids())
+    if current != max(ids, default=None):
+        raise ValidationError(f"History changed during preflight: {root}")
+    if current:
+        _regular_file(root, root / "latest")
+    if metadata.exists():
+        for path in metadata.iterdir():
+            if path.suffix.casefold() == ".parquet":
+                if (
+                    path.name != f"{path.stem}.parquet"
+                    or path.stem not in ids
+                ):
+                    raise ValidationError(f"Unrecognized manifest: {path}")
+                _regular_file(root, path)
+    return ids
+
+
 def plan_retention(
-    store: LocalSnapshots, expired: set[str], *, grace_seconds: int
+    store: LocalSnapshots,
+    expired: set[str],
+    *,
+    grace_seconds: int,
+    incoming_tip: str | None = None,
+    incoming_files: dict[Path, tuple[int, str]] | None = None,
 ) -> RetentionPlan:
-    """Validate the full history before authorizing any file removal."""
+    """Plan against existing history and any preflighted sync publication.
+
+    Apply removals only after all incoming files and the pointer are committed.
+    """
     if grace_seconds < 0:
         raise ValidationError("Reader grace cannot be negative")
     root = store.root
     latest = root / "latest"
-    metadata = root / "_meta_data"
-    if root.is_symlink() or metadata.is_symlink():
-        raise ValidationError(f"Linked dataset or metadata directory: {root}")
-    published = _regular_file(root, latest).st_mtime
-    current = store.current_for_write()
-    ids = set(store._ids())
-    if not current or current in expired or expired - ids:
+    ids = checked_history(store)
+    current = max(ids, default=None)
+    advancing = incoming_tip is not None and (
+        not current or incoming_tip > current
+    )
+    if expired - ids or (current in expired and not advancing):
         raise ValidationError("Only existing historical snapshots can expire")
-    # _ids ignores non-files and unrecognized names. Never silently omit
-    # a broken link or an older manifest naming convention during cleanup.
-    for path in metadata.iterdir():
-        if path.suffix == ".parquet" and path.stem not in ids:
-            raise ValidationError(f"Unrecognized manifest: {path}")
-
+    if not current:
+        if not advancing:
+            raise ValidationError("No current snapshot")
+        return RetentionPlan(frozenset(), (), frozenset())
+    published = latest.stat().st_mtime
     # The last pointer switch bounds the replacement time of every
     # historical snapshot, including those copied in from another cache.
-    deferred = expired if time.time() < published + grace_seconds else set()
+    waiting = grace_seconds > 0 and (
+        advancing or time.time() < published + grace_seconds
+    )
+    deferred = expired if waiting else set()
     retire = expired - deferred
     protected = {latest}
     manifests = []
     candidates = set()
     identities = {}
-    references = {}
+    incoming_files = incoming_files or {}
+    references = dict(incoming_files)
+    protected.update(incoming_files)
+    for target in incoming_files:
+        if target.exists():
+            info = _regular_file(root, target)
+            identities[target] = info.st_dev, info.st_ino
     for suffix in sorted(ids):
         path = store._manifest_path(suffix)
-        _regular_file(root, path)
         if suffix in retire:
             manifests.append(path)
         else:
@@ -73,7 +116,7 @@ def plan_retention(
             signature = ref["size_bytes"], ref["checksum"]
             if references.setdefault(target, signature) != signature:
                 raise ValidationError(f"Conflicting references: {target}")
-            if target not in identities:
+            if target not in identities and target not in incoming_files:
                 info = _regular_file(root, target)
                 if info.st_size != ref["size_bytes"]:
                     raise ValidationError(f"Size mismatch: {target}")
@@ -85,7 +128,11 @@ def plan_retention(
 
     # Two spellings can address one file on case-insensitive volumes.
     in_use = {key for path, key in identities.items() if path in protected}
-    unused = sorted(p for p in candidates if identities[p] not in in_use)
+    unused = sorted(
+        p
+        for p in candidates
+        if p not in protected and identities[p] not in in_use
+    )
     return RetentionPlan(
         frozenset(protected), tuple(manifests + unused), frozenset(deferred)
     )
@@ -131,8 +178,6 @@ def main() -> None:
     args = parser.parse_args()
     kind = "non-dated" if args.non_dated else "dated"
     store = _store(args.cache, args.dataset, kind)
-    if args.non_dated and store.root.parent.is_symlink():
-        parser.error("Linked non-dated directory")
     plan = cleanup(
         store,
         grace_seconds=args.grace_seconds,

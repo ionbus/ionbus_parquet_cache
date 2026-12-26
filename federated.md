@@ -786,6 +786,11 @@ Apply the same rules to push and pull. Keep the following options independent.
 - `--delete` authorizes only the planned removals within the selected
   scope, subject to the shared retention check. Neither force nor deletion
   implies the other. Accept both only as explicit command-line options.
+  Local sync requires `--all-snapshots` and `--grace-seconds` with
+  `--delete`. Retire only destination IDs absent from the source and
+  older than its newest ID. Protect incoming references during preflight
+  and complete every publication before deleting anything. A pointer
+  advance restarts reader grace. Retry deferred removals on a later sync.
 
 | Situation | Default action |
 | --- | --- |

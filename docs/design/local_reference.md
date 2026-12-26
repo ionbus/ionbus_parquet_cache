@@ -228,6 +228,29 @@ cache. It never replaces a conflicting manifest, rolls back `latest` or
 deletes files. Use `--dry-run` to preview changes. The preview includes
 metadata and provenance, so review it before sharing.
 
+### Mirror historical removals
+
+Use `--delete` only when the source should determine which older snapshots
+remain in the selected destination datasets. This can remove independent
+local snapshots. Preview the paths first.
+
+```bash
+python -m ionbus_parquet_cache.local_sync pull --config /tmp/market-sync.yaml \
+    --all-snapshots --delete --grace-seconds 3600 --dry-run
+```
+
+Omit `--dry-run` to apply the plan. Both push and pull require
+`--all-snapshots` and an explicit reader grace with `--delete`. The
+command checks both histories before writing and completes every transfer
+before removing files. It retires destination snapshots older than the
+source tip and absent from the source. It preserves newer history even
+with `--force`, along with shared files, unrelated datasets, destination-only
+code and YAML, and operator files.
+
+A pointer advance starts a new grace period. With a positive grace,
+the preview marks affected snapshots as `DEFER`. Repeat the sync after
+the grace period to retire them. No background deletion is scheduled.
+
 ## Clean up local v2 history
 
 Run cleanup as the dataset's single writer. Schedule it separately from
