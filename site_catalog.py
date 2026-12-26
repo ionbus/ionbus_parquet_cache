@@ -8,11 +8,12 @@ import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from urllib.parse import urlsplit
 
 import duckdb
 
 from ionbus_parquet_cache.exceptions import ValidationError
-from ionbus_parquet_cache.snapshot_manifest import relative_path
+from ionbus_parquet_cache.snapshot_manifest import validate_dataset
 
 # Only these columns are selected, even if an export has additional tables.
 _TABLES = {
@@ -47,6 +48,47 @@ _TABLES = {
 }
 
 
+def _check_uri(value: str, field: str) -> None:
+    # A catalog address must be reusable without the publisher's credentials.
+    # Never echo a rejected address in diagnostics.
+    try:
+        parsed = urlsplit(value)
+        invalid = (
+            parsed.username is not None
+            or "?" in value
+            or "#" in value
+            or any(ord(char) < 32 for char in value)
+            or ("://" in value and "\\" in value)
+            or (
+                parsed.scheme in ("http", "https", "s3", "gs")
+                and not parsed.hostname
+            )
+        )
+    except ValueError:
+        invalid = True
+    if invalid:
+        raise ValidationError(f"Invalid or credential-bearing {field}")
+
+
+def _check_keys(rows: dict[str, list[dict]]) -> None:
+    for table, records in rows.items():
+        for row in records:
+            for key in row:
+                if key not in _TABLES[table]:
+                    raise ValidationError(
+                        f"Unknown catalog field {table}.{key}"
+                    )
+            if table == "datasets":
+                for column in row.get("schema_summary") or []:
+                    if not isinstance(column, dict) or set(column) != {
+                        "name",
+                        "type",
+                    }:
+                        raise ValidationError(
+                            "Expected name and type in schema_summary"
+                        )
+
+
 def _check_rows(rows: dict[str, list[dict]]) -> None:
     if len(rows["export_info"]) != 1 or len(rows["sites"]) != 1:
         raise ValidationError("Expected one site and one export record")
@@ -60,6 +102,7 @@ def _check_rows(rows: dict[str, list[dict]]) -> None:
     site = rows["sites"][0]
     if not all(site.values()):
         raise ValidationError("Incomplete site identity")
+    _check_uri(site["catalog_uri"], "sites.catalog_uri")
     caches = set()
     for cache in rows["caches"]:
         if (
@@ -68,6 +111,7 @@ def _check_rows(rows: dict[str, list[dict]]) -> None:
             or cache["cache_id"] in caches
         ):
             raise ValidationError("Invalid or duplicate catalog cache")
+        _check_uri(cache["root_uri"], "caches.root_uri")
         caches.add(cache["cache_id"])
     seen = set()
     for row in rows["datasets"]:
@@ -80,12 +124,21 @@ def _check_rows(rows: dict[str, list[dict]]) -> None:
             or key in seen
         ):
             raise ValidationError("Invalid or duplicate catalog dataset")
-        relative_path(row["relative_path"])
+        validate_dataset(row["name"], row["kind"])
+        prefix = "non-dated/" if row["kind"] == "non-dated" else ""
+        if row["relative_path"] != prefix + row["name"]:
+            raise ValidationError(
+                "Catalog relative_path does not match dataset"
+            )
         seen.add(key)
 
 
 def read_catalog(
-    path: Path, *, max_bytes: int = 256 << 20, max_rows: int = 1_000_000
+    path: Path,
+    *,
+    max_bytes: int = 256 << 20,
+    max_rows: int = 1_000_000,
+    max_value_bytes: int = 1 << 20,
 ) -> dict[str, list[dict[str, Any]]]:
     """Read bounded core tables from a local export, never query a site view."""
     if path.stat().st_size > max_bytes:
@@ -118,6 +171,19 @@ def read_catalog(
             if count > max_rows:
                 raise ValidationError("Catalog exceeds row limit")
             max_rows -= count
+            # Check decompressed values before materializing Python objects.
+            # For lists, bound the entire field including its nested values.
+            sizes = ", ".join(
+                f'octet_length(encode(CAST("{col}" AS VARCHAR)))'
+                for col in columns
+            )
+            if con.execute(
+                f"SELECT 1 FROM main.{name} WHERE greatest({sizes}) > ? LIMIT 1",
+                [max_value_bytes],
+            ).fetchone():
+                raise ValidationError(
+                    f"Catalog value exceeds size limit in {name}"
+                )
             data = con.execute(f"SELECT {fields} FROM main.{name}").fetchall()
             result[name] = [dict(zip(columns, row)) for row in data]
     _check_rows(result)
@@ -143,6 +209,7 @@ def publish_catalog(
         "caches": caches,
         "datasets": datasets,
     }
+    _check_keys(rows)
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as tmp:
         staged = Path(tmp).resolve() / "catalog.duckdb"

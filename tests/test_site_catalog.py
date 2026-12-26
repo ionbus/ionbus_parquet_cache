@@ -100,3 +100,87 @@ def test_reference_site(tmp_path):
     assert calendar.read_data(calendar.open()).Exchange.tolist() == ["Example"]
     with pytest.raises(FileExistsError):
         build_reference_cache(site)
+
+
+def _republish(path, rows):
+    return publish_catalog(
+        path,
+        site=rows["sites"][0],
+        caches=rows["caches"],
+        datasets=rows["datasets"],
+    )
+
+
+@pytest.mark.parametrize(
+    "table,field,value",
+    [
+        ("sites", "catalog_uri", "https://user:secret@host/catalog.duckdb"),
+        ("sites", "catalog_uri", "https://host/catalog?token=secret"),
+        ("caches", "root_uri", "s3://bucket/cache?X-Amz-Signature=secret"),
+        ("caches", "root_uri", "//secret@host/cache"),
+        ("caches", "root_uri", "https://host/cache#secret"),
+        ("caches", "root_uri", "https://[secret"),
+        ("datasets", "name", "../evil"),
+        ("datasets", "name", "dir/prices"),
+        ("datasets", "relative_path", "other"),
+        ("datasets", "kind", "non-dated"),
+    ],
+)
+def test_invalid_catalog_values_on_publish_and_read(
+    tmp_path, table, field, value
+):
+    path = tmp_path / "catalog.duckdb"
+    original_id = export(path)
+    rows = read_catalog(path)
+    rows[table][0][field] = value
+    with pytest.raises(ValidationError) as error:
+        _republish(path, rows)
+    assert "secret" not in str(error.value)
+    assert read_catalog(path)["export_info"][0]["export_id"] == original_id
+    with duckdb.connect(str(path)) as con:
+        con.execute(f'UPDATE {table} SET "{field}" = ?', [value])
+    with pytest.raises(ValidationError) as error:
+        read_catalog(path)
+    assert "secret" not in str(error.value)
+
+
+def test_reject_misspelled_fields_before_publication(tmp_path):
+    path = tmp_path / "catalog.duckdb"
+    export(path)
+    rows = read_catalog(path)
+    for table in ("sites", "caches", "datasets"):
+        rows[table][0]["descripton"] = "typo"
+        with pytest.raises(ValidationError, match="descripton"):
+            _republish(path, rows)
+        del rows[table][0]["descripton"]
+    rows["datasets"][0]["schema_summary"][0]["typo"] = "bad"
+    with pytest.raises(ValidationError, match="schema_summary"):
+        _republish(path, rows)
+
+
+def test_catalog_public_addresses_and_non_dated_path(tmp_path):
+    path = tmp_path / "catalog.duckdb"
+    export(path)
+    rows = read_catalog(path)
+    rows["sites"][0]["catalog_uri"] = "https://example.org/catalog.duckdb"
+    rows["caches"][0]["root_uri"] = "s3://bucket/market"
+    rows["datasets"][0].update(
+        kind="non-dated", relative_path="non-dated/prices"
+    )
+    _republish(path, rows)
+    assert read_catalog(path)["datasets"] == rows["datasets"]
+
+
+def test_bound_decompressed_catalog_values(tmp_path):
+    path = tmp_path / "catalog.duckdb"
+    export(path)
+    rows = read_catalog(path)
+    rows["datasets"][0]["description"] = "x" * ((1 << 20) + 1)
+    with pytest.raises(ValidationError, match="value exceeds"):
+        _republish(path, rows)
+    with duckdb.connect(str(path)) as con:
+        con.execute(
+            "UPDATE datasets SET tags = [repeat('é', 40), repeat('é', 40)]"
+        )
+    with pytest.raises(ValidationError, match="value exceeds"):
+        read_catalog(path, max_value_bytes=128)

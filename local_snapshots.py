@@ -27,6 +27,7 @@ from ionbus_parquet_cache.snapshot_manifest import (
     Manifest,
     file_reference,
     local_path,
+    validate_dataset,
     validate_identity,
 )
 
@@ -53,7 +54,7 @@ class LocalSnapshots:
     kind: str
 
     def __post_init__(self) -> None:
-        validate_identity(self.name, self.kind, "0000000")
+        validate_dataset(self.name, self.kind)
         if re.match(r"^(gs|s3|https?):/", str(self.root), re.IGNORECASE):
             raise ValidationError("Local snapshots require a filesystem path")
 

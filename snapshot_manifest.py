@@ -44,9 +44,13 @@ def local_path(root: Path, path: str) -> Path:
     return target
 
 
-def validate_identity(name: str, kind: str, suffix: str) -> None:
+def validate_dataset(name: str, kind: str) -> None:
     if "/" in relative_path(name) or kind not in ("dated", "non-dated"):
         raise ValidationError(f"Invalid dataset identity: {kind}/{name}")
+
+
+def validate_identity(name: str, kind: str, suffix: str) -> None:
+    validate_dataset(name, kind)
     if not isinstance(suffix, str) or not SUFFIX_PATTERN.fullmatch(suffix):
         raise ValidationError(f"Invalid snapshot ID: {suffix!r}")
 

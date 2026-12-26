@@ -209,6 +209,15 @@ The initial catalog would contain these core tables.
 - `caches(site_id, cache_id, name, root_uri)`
 - `datasets(site_id, cache_id, kind, name, relative_path, description, tags, schema_summary, expected_frequency, expected_coverage)`
 
+Use stable catalog and cache addresses without embedded credentials,
+query strings or fragments. Supply authentication separately. Dataset
+paths must equal the name for dated data or `non-dated/<name>` for
+non-dated data. Publishers reject unknown fields, including misspellings
+in schema summaries. Readers still ignore extra tables and columns.
+The default limits are 256 MiB per catalog file, one million rows across
+the core tables and 1 MiB per field measured as UTF-8 text, including
+the complete text representation of a list.
+
 The proposed `publish-catalog` command runs under the site operator's control.
 It combines the site definition with each cache's listing YAML. Key listings
 by dataset kind and name. The YAML selects visible datasets and stores optional
@@ -321,7 +330,10 @@ A move outside approved roots needs explicit local approval.
 ### When to continue searching
 
 For unqualified names, try the next cache only after confirming that the
-dataset is absent. An existing dataset with a missing or invalid `latest`,
+cache root is available and the dataset is absent. A missing root stops
+the search and identifies the cache and its path. Use `alias:name` to
+select another available cache explicitly.
+An existing dataset with a missing or invalid `latest`,
 a broken manifest or denied access stops the lookup. Report the cache and
 path so the user can diagnose the error. On object storage a missing
 pointer alone cannot establish that the dataset prefix is absent. If a

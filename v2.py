@@ -529,16 +529,32 @@ class CacheRegistry(BaseRegistry):
                 )
         return super().get_dataset(name, cache_name, dataset_type)
 
+    @staticmethod
+    def _require_root(cache_name, root):
+        message = f"Cache {cache_name!r} is unavailable at {root}"
+        try:
+            if not root.is_dir():
+                raise ValidationError(message)
+        except OSError as exc:
+            raise ValidationError(message) from exc
+
     def _get_local(self, name, cache_name, kind, cache, cls):
+        root = self._caches[cache_name]
         key = (cache_name, name)
         if key in cache:
+            self._require_root(cache_name, root)
             return cache[key]
-        root = self._caches[cache_name]
         store = _store(root, name, kind)
         try:
             store.root.stat()
         except FileNotFoundError:
+            # Only a miss inside an available cache permits fallback.
+            self._require_root(cache_name, root)
             return None
+        except OSError as exc:
+            raise ValidationError(
+                f"Cannot access cache {cache_name!r} at {store.root}"
+            ) from exc
         cache[key] = cls.open(root, name)
         return cache[key]
 

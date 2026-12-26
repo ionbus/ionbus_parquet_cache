@@ -138,6 +138,12 @@ def test_lookup_misses_versus_broken_caches(tmp_path):
     reg = CacheRegistry()
     reg.add_cache("first", tmp_path / "local")
     reg.add_cache("second", site / "market")
+    with pytest.raises(ValidationError, match="first.*unavailable.*local"):
+        reg.get_dataset("Daily_prices")
+    with pytest.raises(ValidationError, match="first.*unavailable"):
+        reg.get_dataset("first:calendar")
+    assert reg.get_dataset("second:Daily_prices") is not None
+    (tmp_path / "local").mkdir()
     assert reg.get_dataset("Daily_prices").current_suffix == "1H4DW01"
     assert reg.get_dataset("first:Daily_prices") is None
     with pytest.raises(ValidationError):
@@ -148,6 +154,9 @@ def test_lookup_misses_versus_broken_caches(tmp_path):
     with pytest.raises(SnapshotNotFoundError, match="1.x"):
         reg.get_dataset("Daily_prices")
     assert reg.get_dataset("second:Daily_prices") is not None
+    (site / "market").rename(site / "offline")
+    with pytest.raises(ValidationError, match="second.*unavailable"):
+        reg.get_dataset("second:Daily_prices")
 
 
 @pytest.mark.parametrize("layout", ["file", "directory", "hive"])
