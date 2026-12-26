@@ -52,8 +52,16 @@ PyPI = "https://pypi.org/project/ionbus-parquet-cache/"
 conda_channels = ["conda-forge", "ionbus"]
 anaconda_user = "ionbus"
 include_readmes = true
-exclude_directories = ["tests", "integration_tests"]
-include_files = ["*.md", "historic_mds/*.md"]
+exclude_directories = ["tests", "integration_tests", "feedback", "graphify-out"]
+# Keep 1.x maintenance commands and development benchmarks in the checkout.
+exclude_files = [
+    "cleanup_cache.py",
+    "rename_cache.py",
+    "sync_cache.py",
+    "sync_function_runner.py",
+    "docs/design/benchmark_snapshots.py",
+]
+include_files = ["UPGRADING.md", "filtering.md", "docs/design/local_reference.md"]
 
 [tool.ionbus-build.conda]
 check_version = true

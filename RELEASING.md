@@ -12,7 +12,15 @@ the files, recipe and release plan.
 ```bash
 ionbus-build check --files
 ionbus-build show-recipe
-ionbus-build release all --tag --push --dry-run
+ionbus-build release build --tag --version 2.0.0.0rc1 --allow-unpushed --dry-run
+```
+
+After review, create the local RC1 tag and build the Python and Conda
+packages. This step leaves the branch and tag local. Use the explicit
+version when switching release lines.
+
+```bash
+ionbus-build release build --tag --version 2.0.0.0rc1 --allow-unpushed
 ```
 
 ## Check version 2 migration before publishing
@@ -38,5 +46,11 @@ with a trusted copy of a representative cache before switching production.
 
 ## Publish
 
-When ready, `ionbus-build release all --tag --push` pushes the branch,
-publishes to Conda and PyPI, then pushes the release tag.
+Keep the tested artifacts and tagged commit unchanged. Preview the upload,
+then publish those same files. The second command pushes the branch,
+publishes to Conda and PyPI, then pushes the tag.
+
+```bash
+ionbus-build release send --push --dry-run
+ionbus-build release send --push
+```
