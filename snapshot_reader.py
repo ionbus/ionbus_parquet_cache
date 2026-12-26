@@ -8,6 +8,7 @@ import os
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pandas as pd
@@ -32,7 +33,9 @@ class SnapshotReader(ABC):
         """Read a bounded pointer or provenance object."""
 
     @abstractmethod
-    def _manifest_source(self, suffix: str) -> Path | pa.NativeFile:
+    def _manifest_source(
+        self, suffix: str
+    ) -> AbstractContextManager[Path | pa.NativeFile]:
         """Return a local path or readable snapshot manifest."""
 
     @abstractmethod
@@ -71,12 +74,10 @@ class SnapshotReader(ABC):
         if suffix is None:
             suffix = self.latest()
         validate_identity(self.name, self.kind, suffix)
-        return Manifest.read(
-            self._manifest_source(suffix),
-            name=self.name,
-            kind=self.kind,
-            suffix=suffix,
-        )
+        with self._manifest_source(suffix) as source:
+            return Manifest.read(
+                source, name=self.name, kind=self.kind, suffix=suffix
+            )
 
     def read_provenance(self, manifest: Manifest) -> dict:
         ref = manifest.header.get("provenance")

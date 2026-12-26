@@ -1,17 +1,9 @@
 """Read the reference site over HTTP without HEAD or directory access."""
 
-import re
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from urllib.parse import unquote
 
 import pytest
 
-from ionbus_parquet_cache.docs.design.build_reference_cache import (
-    build_reference_cache,
-)
 from ionbus_parquet_cache.exceptions import (
     ConfigurationError,
     SnapshotNotFoundError,
@@ -24,61 +16,10 @@ FIRST = "0T4DW00"
 
 
 @pytest.fixture
-def web(tmp_path):
+def web(request):
     pytest.importorskip("aiohttp")
     pytest.importorskip("fsspec")
-    site = tmp_path / "site"
-    build_reference_cache(site)
-    requests = []
-    errors = {}
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            path = unquote(self.path)
-            requested = self.headers.get("Range")
-            requests.append(
-                (path, requested, self.headers.get("Cache-Control"))
-            )
-            file = site / path.lstrip("/")
-            if ".." in Path(path).parts:
-                self.send_error(403)
-                return
-            if path in errors and errors[path] != 200:
-                self.send_response(errors[path])
-                self.send_header("Location", "/unexpected")
-                self.end_headers()
-                return
-            if not file.is_file():
-                self.send_error(403 if file.is_dir() else 404)
-                return
-            data = file.read_bytes()
-            if requested and path not in errors:
-                start, end = map(
-                    int,
-                    re.fullmatch(r"bytes=(\d+)-(\d+)", requested).groups(),
-                )
-                self.send_response(206)
-                self.send_header(
-                    "Content-Range", f"bytes {start}-{end}/{len(data)}"
-                )
-                data = data[start : end + 1]
-            else:
-                self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(
-            target=server.serve_forever, kwargs={"poll_interval": 0.01}
-        )
-        thread.start()
-        try:
-            url = f"http://127.0.0.1:{server.server_port}/market"
-            yield url, site / "market", requests, errors
-        finally:
-            server.shutdown()
-            thread.join()
+    return request.getfixturevalue("object_server")
 
 
 def test_http_reader(web):

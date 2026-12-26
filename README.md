@@ -106,6 +106,8 @@ before rebuilding the pointer.
 
 ## Read a hosted snapshot (RC2 development)
 
+### HTTP and HTTPS
+
 Install `fsspec` and `aiohttp` alongside the development package to use
 the low-level HTTP reader. It accepts a cache root URL, a dataset name
 and either `"dated"` or `"non-dated"`.
@@ -127,8 +129,32 @@ Parquet files with byte-range support and no content encoding. Use
 the final URL because the reader rejects redirects. Only HTTPS accepts
 a custom async `get_client` factory returning an aiohttp session.
 
-This interface is read-only. Registry lookup, sync and recovery scans
-still require local paths.
+### S3
+
+Use a PyArrow build with S3 support. The reader uses the AWS SDK's
+credential discovery by default. Public buckets can use `anonymous=True`.
+For a custom endpoint such as Cloudflare R2, pass a configured
+`pyarrow.fs.S3FileSystem` as `filesystem=`. Keep credentials out of the URL.
+
+```python
+from ionbus_parquet_cache.s3_snapshots import S3Snapshots
+
+prices = S3Snapshots("s3://example-bucket/market", "Daily_prices", "dated")
+selected = prices.open()
+frame = prices.read_data(selected, columns=["Date", "Close"])
+calendar = S3Snapshots("s3://example-bucket/market", "calendar", "non-dated")
+table = calendar.dataset(calendar.open()).to_table()
+```
+
+Ordinary reads use object metadata and byte-range requests without
+listing the bucket. A 403 can mean either denied access or a missing
+object when listing is unavailable. Supply a known ID with
+`prices.open("0T4DW00")` to bypass `latest`. Only the explicit recovery
+scan `prices.open(ignore_latest=True)` needs permission to list the
+dataset's `_meta_data/` prefix. It leaves the pointer unchanged.
+
+Both remote interfaces are read-only. Registry lookup and sync still
+require local paths.
 
 ## Multiple caches and sites
 

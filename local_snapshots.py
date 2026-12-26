@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
@@ -88,11 +88,11 @@ class LocalSnapshots(SnapshotReader):
                 if match and path.is_file():
                     yield match[1]
 
-    def _manifest_source(self, suffix: str) -> Path:
+    def _manifest_source(self, suffix: str) -> nullcontext[Path]:
         path = self._manifest_path(suffix)
         if not path.is_file():
             raise SnapshotNotFoundError(f"Missing manifest {path}")
-        return path
+        return nullcontext(path)
 
     def _data_files(
         self, rows: list[dict]
