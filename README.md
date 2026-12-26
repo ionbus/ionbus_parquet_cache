@@ -1311,6 +1311,12 @@ If a month is fetched in separate date chunks and only the middle chunk
 returns `None`, the cached rows for those dates survive. If every request
 returns `None`, `update()` returns `None` without publishing a snapshot.
 
+When replacing data in an existing partition, chunks covering the same
+date must either all return data or all return `None`. For example, if
+ticker A returns data and ticker B skips the same day, the cache cannot
+tell which old rows belong to B. The update raises `ValidationError` and
+keeps the previous snapshot. This also applies to restatements.
+
 This behavior applies both in non-bucketed and bucketed datasets. In bucketed
 mode, the base class short-circuits immediately when a bucket has no instruments
 for a period — `get_data_for_bucket()` is never called.

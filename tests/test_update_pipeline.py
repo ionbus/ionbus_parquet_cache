@@ -2225,3 +2225,82 @@ def test_skipped_middle_day_survives_refresh(
     rows = dataset.read_data().sort_values("TradeDate")
     assert rows["value"].tolist() == [99, 99, 1, 1, 99, 99]
     assert dataset.read_data(snapshot=original)["value"].tolist() == [1] * 6
+
+
+@pytest.mark.usefixtures("replacement_ids")
+@pytest.mark.parametrize("grain", ["day", "month"])
+@pytest.mark.parametrize("restate", [False, True])
+def test_skipped_ticker_aborts_before_replacing_files(
+    temp_cache: Path, grain: str, restate: bool
+) -> None:
+    class TickerSource(DataSource):
+        chunk_values = {"ticker": ["A", "B"]}
+        value = 1
+
+        def available_dates(self):
+            return dt.date(2024, 1, 1), dt.date(2024, 1, 2)
+
+        def get_data(self, spec):
+            ticker = spec.chunk_info["ticker"]
+            if self.value == 2 and ticker == "B" and spec.end_date.day == 2:
+                return None
+            return pd.DataFrame(
+                {
+                    "Date": pd.date_range(spec.start_date, spec.end_date),
+                    "ticker": ticker,
+                    "value": self.value,
+                }
+            )
+
+    dataset = DatedParquetDataset(
+        cache_dir=temp_cache,
+        name="prices",
+        date_col="Date",
+        date_partition=grain,
+    )
+    source = TickerSource(dataset)
+    original = dataset.update(source)
+    assert original is not None
+    before = sorted(dataset.dataset_dir.rglob("*.parquet"))
+    source.value = 2
+    start, end = source.available_dates()
+    with pytest.raises(ValidationError, match="skipped chunk overlaps"):
+        dataset.update(source, start_date=start, end_date=end, restate=restate)
+    assert sorted(dataset.dataset_dir.rglob("*.parquet")) == before
+    assert not list(dataset.dataset_dir.glob("_tmp_*"))
+    assert not dataset.refresh()
+    rows = dataset.read_data()
+    assert rows["ticker"].value_counts().to_dict() == {"A": 2, "B": 2}
+    assert rows["value"].tolist() == [1] * 4
+
+
+@pytest.mark.usefixtures("replacement_ids")
+def test_expanded_chunks_overlap_on_inclusive_boundary(
+    temp_cache: Path,
+) -> None:
+    class ExpandedSource(ReplacementSource):
+        def chunk_expander(self, spec):
+            middle = dt.date(2024, 1, 2)
+            return [
+                PartitionSpec(spec.partition_values, spec.start_date, middle),
+                PartitionSpec(spec.partition_values, middle, spec.end_date),
+            ]
+
+        def get_data(self, partition_spec):
+            if partition_spec.start_date.day == 1:
+                return None
+            return super().get_data(partition_spec)
+
+    dataset = DatedParquetDataset(
+        cache_dir=temp_cache,
+        name="prices",
+        date_col="TradeDate",
+        date_partition="month",
+    )
+    dataset.update(ReplacementSource(dataset))
+    source = ExpandedSource(dataset)
+    start, end = source.available_dates()
+    with pytest.raises(ValidationError, match="skipped chunk overlaps"):
+        dataset.update(source, start_date=start, end_date=end)
+    assert not dataset.refresh()
+    assert dataset.read_data()["value"].tolist() == [1] * 6

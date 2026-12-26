@@ -689,6 +689,36 @@ def _apply_yaml_transforms(
     return rel
 
 
+def _validate_chunk_coverage(
+    dataset_name: str,
+    group: WriteGroup,
+    written_chunks: dict[Path, PartitionSpec],
+) -> None:
+    """Reject replacements that could erase rows from a skipped chunk."""
+    if len(group.specs) < 2:
+        return
+    windows = [
+        (spec.start_date, spec.end_date, path in written_chunks)
+        for spec, path in zip(group.specs, group.temp_files)
+    ]
+    if len({written for _, _, written in windows}) == 1:
+        return
+
+    # Only the source understands chunk_info. Check inclusive date ranges
+    # in start order, tracking the furthest end for each outcome.
+    last_end: dict[bool, dt.date] = {}
+    for start, end, written in sorted(windows):
+        other_end = last_end.get(not written)
+        if other_end is not None and start <= other_end:
+            raise ValidationError(
+                f"Cannot update {dataset_name} partition "
+                f"{group.partition_values}: a skipped chunk overlaps a "
+                f"returned chunk on {start}. Return data for all chunks "
+                "covering that date or skip them all."
+            )
+        last_end[written] = max(end, last_end.get(written, end))
+
+
 def execute_update(
     dataset: "DatedParquetDataset",
     source: "DataSource",
@@ -864,6 +894,15 @@ def execute_update(
                 if full_path.exists():
                     key = tuple(sorted(fm.partition_values.items()))
                     existing_files_by_partition[key] = full_path
+
+        # Validate every replacement before writing any final files.
+        # Backfills retain existing rows and never replace a cached date.
+        if not backfill:
+            for key, group in plan.groups.items():
+                if key in existing_files_by_partition:
+                    _validate_chunk_coverage(
+                        dataset.name, group, written_chunks
+                    )
 
         # Consolidate chunks and move to final locations
         # Build list of FileMetadata objects

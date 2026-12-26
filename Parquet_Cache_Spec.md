@@ -5691,6 +5691,13 @@ chunks. This applies to bucketed and non-bucketed datasets, including
 restatements. If all requests are skipped, return `None` without publishing
 a snapshot, requesting provenance or calling `on_update_complete()`.
 
+Before replacing any files, check each existing partition for overlap
+between skipped and returned requests, including both date endpoints.
+If their dates overlap, raise `ValidationError` and abort the whole update
+without publishing a snapshot. Only the source knows how `chunk_info`
+maps to rows. This check applies to normal updates and restatements.
+New partitions and backfills do not replace existing rows.
+
 In bucketed mode: `BucketedDataSource.get_data()` returns `None` immediately
 when a bucket has no instruments for the period. `get_data_for_bucket()` is
 never called for empty buckets.
