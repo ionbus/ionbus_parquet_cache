@@ -30,6 +30,7 @@ dependencies = [
 ]
 
 [project.scripts]
+subset-cache = "ionbus_parquet_cache.local_subset:v2_main"
 convert-cache = "ionbus_parquet_cache.convert_cache:main"
 sync-cache = "ionbus_parquet_cache.local_sync:main"
 cleanup-cache = "ionbus_parquet_cache.local_cleanup:main"

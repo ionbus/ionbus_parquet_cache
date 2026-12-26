@@ -65,7 +65,15 @@ __all__ = [
     "DatasetType",
     "DatedParquetDataset",
     "NonDatedParquetDataset",
+    "local_subset",
 ]
+
+
+def local_subset(spec_path: str | Path, **options):
+    """Materialize dated subsets using only local v2 snapshots."""
+    from ionbus_parquet_cache.local_subset import local_subset as subset
+
+    return subset(spec_path, dataset_cls=DatedParquetDataset, **options)
 
 
 def _local_root(cache_dir: str | Path) -> Path:

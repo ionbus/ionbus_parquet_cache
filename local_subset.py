@@ -11,6 +11,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import shutil
 import sys
 from copy import deepcopy
@@ -23,6 +24,7 @@ import pyarrow.parquet as pq
 from ionbus_utils.date_utils import date_partition_value, to_date
 from ionbus_utils.logging_utils import logger
 
+from ionbus_parquet_cache import v2
 from ionbus_parquet_cache.bucketing import (
     INSTRUMENT_BUCKET_COL,
     instrument_bucket,
@@ -41,7 +43,7 @@ from ionbus_parquet_cache.exceptions import (
     ValidationError,
 )
 from ionbus_parquet_cache.gcs_utils import is_gcs_path
-from ionbus_parquet_cache.layout_guard import check_dataset, check_legacy_cache
+from ionbus_parquet_cache.layout_guard import check_legacy_cache
 from ionbus_parquet_cache.partition import (
     PartitionSpec,
     date_partition_column_name,
@@ -103,6 +105,7 @@ class LocalSubsetResult:
 class DatasetWork:
     """Resolved per-dataset work item."""
 
+    source: DatedParquetDataset
     source_dataset: str
     dest_name: str
     settings: dict[str, Any]
@@ -121,11 +124,17 @@ def local_subset(
     force: bool = False,
     dry_run: bool = False,
     count: bool = False,
+    dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
 ) -> list[LocalSubsetResult]:
     """Create local DPD subsets described by a subset spec."""
     spec_file = Path(spec_path).expanduser()
     spec = load_subset_spec(spec_file)
     base_dir = spec_file.parent
+    use_v2 = issubclass(dataset_cls, v2.DatedParquetDataset)
+    if use_v2:
+        for key in ("source_cache", "dest_cache"):
+            if isinstance(spec[key], str):
+                v2._local_root(spec[key])
     source_cache = resolve_cache_path(spec["source_cache"], base_dir)
     dest_cache = resolve_cache_path(spec["dest_cache"], base_dir)
 
@@ -139,13 +148,15 @@ def local_subset(
     selected = select_datasets(datasets, dataset)
 
     dest_path = Path(dest_cache)
-    check_legacy_cache(dest_path)
-    if not is_gcs_path(str(source_cache)):
-        check_legacy_cache(Path(source_cache))
+    if not use_v2:
+        check_legacy_cache(dest_path)
+        if not is_gcs_path(str(source_cache)):
+            check_legacy_cache(Path(source_cache))
     results: list[LocalSubsetResult] = []
     for source_name, entry in selected.items():
         try:
             work = resolve_work_item(
+                dataset_cls=dataset_cls,
                 source_name=source_name,
                 raw_entry=entry,
                 defaults=defaults,
@@ -156,14 +167,13 @@ def local_subset(
             )
             result = _process_work_item(
                 work=work,
-                source_cache=source_cache,
                 dest_cache=dest_path,
                 spec_file=spec_file,
                 force=force,
                 dry_run=dry_run,
                 count=count,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - per-dataset report
             dest_name = (
                 entry.get("dest_name") if isinstance(entry, dict) else None
             )
@@ -262,6 +272,7 @@ def select_datasets(
 
 def resolve_work_item(
     *,
+    dataset_cls: type[DatedParquetDataset],
     source_name: str,
     raw_entry: dict[str, Any],
     defaults: dict[str, Any],
@@ -297,11 +308,23 @@ def resolve_work_item(
         "source_snapshot",
         "latest",
     )
-    concrete_snapshot = resolve_source_snapshot(
-        source_cache,
-        source_name,
-        snapshot_setting,
-    )
+    if issubclass(dataset_cls, v2.DatedParquetDataset):
+        for name in (source_name, dest_name):
+            if (
+                name.casefold() in {"yaml", "code", "non-dated"}
+                or ":" in name
+            ):
+                raise ValidationError(f"Reserved dataset name: {name}")
+        source = dataset_cls.open(
+            source_cache,
+            source_name,
+            snapshot=(
+                None if snapshot_setting == "latest" else snapshot_setting
+            ),
+        )
+    else:
+        source = open_source_dpd(source_cache, source_name)
+    concrete_snapshot = resolve_source_snapshot(source, snapshot_setting)
 
     effective = _canonical_effective_spec(
         source_name=source_name,
@@ -314,6 +337,7 @@ def resolve_work_item(
     spec_hash = hash_jsonable(effective)
 
     return DatasetWork(
+        source=source,
         source_dataset=source_name,
         dest_name=dest_name,
         settings=settings,
@@ -326,12 +350,11 @@ def resolve_work_item(
 
 
 def resolve_source_snapshot(
-    source_cache: str | Path,
-    source_name: str,
+    source_dpd: DatedParquetDataset,
     snapshot_setting: Any,
 ) -> str:
     """Resolve latest or explicit source snapshot for a source DPD."""
-    source_dpd = open_source_dpd(source_cache, source_name)
+    source_name = source_dpd.name
     if snapshot_setting is None or snapshot_setting == "latest":
         suffix = (
             source_dpd.current_suffix or source_dpd._discover_current_suffix()
@@ -396,14 +419,18 @@ def publish_subset_table(
     spec_file: Path,
 ) -> str:
     """Write filtered rows and publish a destination snapshot."""
-    check_dataset(Path(dest.dataset_dir))
+    dest._check_write_layout()
     if table.num_rows == 0:
         raise ValidationError(
             f"Local subset for '{work.source_dataset}' produced no rows"
         )
 
     suffix = generate_snapshot_suffix()
-    current = dest.current_suffix or dest._discover_current_suffix()
+    if isinstance(dest, v2.DatedParquetDataset):
+        dest._before_write()
+        current = dest.current_suffix
+    else:
+        current = dest.current_suffix or dest._discover_current_suffix()
     if current is not None and suffix <= current:
         raise SnapshotPublishError(
             f"Snapshot suffix collision: new suffix '{suffix}' is not "
@@ -415,12 +442,12 @@ def publish_subset_table(
     dataset_dir = Path(dest.dataset_dir)
     temp_dir = dataset_dir / f"_tmp_local_subset_{suffix}"
     moved_files: list[Path] = []
-    provenance_ref = None
+    temp_dir.mkdir(parents=True, exist_ok=False)
     try:
-        temp_dir.mkdir(parents=True, exist_ok=True)
         min_date, max_date = _validated_date_range(table, dest)
         specs, row_groups = _partition_table(dest, table, min_date, max_date)
         plan = build_update_plan(dest, specs, temp_dir, suffix=suffix)
+        dest._validate_update_plan(plan)
 
         file_metadata = []
         for spec in specs:
@@ -456,10 +483,6 @@ def publish_subset_table(
             work=work,
             spec_file=spec_file,
         )
-        provenance_ref = dest._write_provenance_sidecar(
-            suffix,
-            provenance_payload,
-        )
         yaml_config = {**dest._default_yaml_config(), **info}
         lineage = _lineage_for_subset(
             dest=dest,
@@ -468,7 +491,7 @@ def publish_subset_table(
             max_date=max_date,
             suffix=suffix,
         )
-        dest._publish_snapshot(
+        dest._publish_update(
             files=file_metadata,
             schema=table.schema,
             cache_start_date=min_date,
@@ -476,12 +499,16 @@ def publish_subset_table(
             partition_values=_partition_values_from_files(file_metadata),
             yaml_config=yaml_config,
             lineage=lineage,
-            provenance=provenance_ref,
+            provenance_payload=provenance_payload,
             suffix=suffix,
         )
         return suffix
     except Exception:
-        dest._delete_provenance_sidecar(provenance_ref)
+        # A failed pointer switch leaves a complete, recoverable manifest.
+        if isinstance(dest, v2.DatedParquetDataset) and os.path.lexists(
+            dest._store._manifest_path(suffix)
+        ):
+            raise
         for path in moved_files:
             path.unlink(missing_ok=True)
         raise
@@ -508,7 +535,11 @@ def hash_jsonable(value: Any) -> str:
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def local_subset_main(args: list[str] | None = None) -> int:
+def local_subset_main(
+    args: list[str] | None = None,
+    *,
+    dataset_cls: type[DatedParquetDataset] = DatedParquetDataset,
+) -> int:
     """
     Main entry point for local subset creation.
 
@@ -516,7 +547,11 @@ def local_subset_main(args: list[str] | None = None) -> int:
         Exit code (0 for success, non-zero for errors).
     """
     parser = argparse.ArgumentParser(
-        prog="python -m ionbus_parquet_cache.local_subset",
+        prog=(
+            "subset-cache"
+            if issubclass(dataset_cls, v2.DatedParquetDataset)
+            else "python -m ionbus_parquet_cache.local_subset"
+        ),
         description=(
             "Create normal local DPD snapshots from filtered source DPD "
             "snapshots."
@@ -565,18 +600,24 @@ def local_subset_main(args: list[str] | None = None) -> int:
     try:
         results = local_subset(
             Path(parsed.spec),
+            dataset_cls=dataset_cls,
             dataset=parsed.dataset,
             source_snapshot=parsed.source_snapshot,
             force=parsed.force,
             dry_run=parsed.dry_run,
             count=parsed.count,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report CLI failures
         logger.error(f"Error: {exc}")
         return 1
 
     _log_results(results, parsed.verbose or parsed.dry_run)
     return 1 if any(result.status == "error" for result in results) else 0
+
+
+def v2_main() -> int:
+    """Installed subset-cache command."""
+    return local_subset_main(dataset_cls=v2.DatedParquetDataset)
 
 
 def main() -> None:
@@ -587,7 +628,6 @@ def main() -> None:
 def _process_work_item(
     *,
     work: DatasetWork,
-    source_cache: str | Path,
     dest_cache: Path,
     spec_file: Path,
     force: bool,
@@ -595,7 +635,7 @@ def _process_work_item(
     count: bool,
 ) -> LocalSubsetResult:
     """Process one resolved dataset entry."""
-    source = open_source_dpd(source_cache, work.source_dataset)
+    source = work.source
     source_metadata = source._load_metadata_for_snapshot(work.source_snapshot)
     dest = _resolve_destination_dpd(dest_cache, work.dest_name, source)
 
@@ -603,8 +643,9 @@ def _process_work_item(
     filters = _build_filters(source, work)
     columns = _validate_projection(source, source_metadata, work.settings)
 
-    latest_source = _latest_local_subset_source_snapshot(dest)
-    latest_spec_hash = _latest_local_subset_spec_hash(dest)
+    previous = _latest_local_subset_provenance(dest) or {}
+    latest_source = previous.get("source_snapshot")
+    latest_spec_hash = previous.get("subset_spec_hash")
     is_current = (
         latest_source == work.source_snapshot
         and latest_spec_hash == work.spec_hash
@@ -763,6 +804,21 @@ def _resolve_destination_dpd(
     source: DatedParquetDataset,
 ) -> DatedParquetDataset:
     """Return existing destination DPD or a new DPD with source layout."""
+    if isinstance(source, v2.DatedParquetDataset):
+        store = v2._store(dest_cache, dest_name, "dated")
+        src = source._store.root.resolve()
+        dst = store.root.resolve()
+        if (
+            store.root.is_symlink()
+            or src.is_relative_to(dst)
+            or dst.is_relative_to(src)
+            or (dst.exists() and dst.samefile(src))
+        ):
+            raise ValidationError("Invalid or overlapping subset destination")
+        current = store.current_for_write()
+        if current is not None:
+            return type(source).open(dest_cache, dest_name, snapshot=current)
+        return _new_destination_dpd(dest_cache, dest_name, source)
     registry = CacheRegistry()
     registry.add_cache("dest", dest_cache)
     existing = registry.get_dataset(dest_name, "dest", DatasetType.DATED)
@@ -786,6 +842,8 @@ def _new_destination_dpd(
     config["instruments"] = None
     config["lock_dir"] = None
     config["use_update_lock"] = False
+    if isinstance(source, v2.DatedParquetDataset):
+        return type(source)._from_config(dest_cache, dest_name, config)
     return dpd_from_metadata_config(dest_cache, dest_name, config)
 
 
@@ -864,30 +922,17 @@ def _required_projection_columns(source: DatedParquetDataset) -> set[str]:
     return {col for col in required if col is not None}
 
 
-def _latest_local_subset_source_snapshot(
-    dest: DatedParquetDataset,
-) -> str | None:
-    """Return the latest local subset source snapshot, if available."""
-    payload = _latest_local_subset_provenance(dest)
-    if payload is None:
-        return None
-    value = payload.get("source_snapshot")
-    return value if isinstance(value, str) else None
-
-
-def _latest_local_subset_spec_hash(dest: DatedParquetDataset) -> str | None:
-    """Return the latest local subset spec hash, if available."""
-    payload = _latest_local_subset_provenance(dest)
-    if payload is None:
-        return None
-    value = payload.get("subset_spec_hash")
-    return value if isinstance(value, str) else None
-
-
 def _latest_local_subset_provenance(
     dest: DatedParquetDataset,
 ) -> dict[str, Any] | None:
     """Read current provenance when it belongs to local_subset."""
+    if isinstance(dest, v2.DatedParquetDataset):
+        if dest.current_suffix is None:
+            return None
+        # A trim copies provenance but changes the materialized rows.
+        lineage = dest._load_metadata().lineage
+        if not lineage or lineage.operation != LOCAL_SUBSET_KIND:
+            return None
     try:
         payload = dest.read_provenance()
     except SnapshotNotFoundError:
@@ -1167,9 +1212,19 @@ def _lineage_for_subset(
             else None
         )
 
+    base = work.source_snapshot
+    first = dest.current_suffix or suffix
+    source_id = None
+    if isinstance(dest, v2.DatedParquetDataset):
+        base = dest.current_suffix
+        source_id = work.source_snapshot
+        if base:
+            previous = dest._load_metadata().lineage
+            first = previous.first_snapshot_id if previous else None
     return SnapshotLineage(
-        base_snapshot=work.source_snapshot,
-        first_snapshot_id=dest.current_suffix or suffix,
+        base_snapshot=base,
+        first_snapshot_id=first,
+        source_snapshot=source_id,
         operation=LOCAL_SUBSET_KIND,
         requested_date_range=requested,
         added_date_ranges=[DateRange(min_date, max_date)],

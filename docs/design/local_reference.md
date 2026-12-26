@@ -10,8 +10,8 @@ back it up and review both histories before restoring a known-good copy
 in a separate root.
 
 The installed v2 commands are `convert-cache`, `sync-cache`, `cleanup-cache`,
-`restore-cache` and `rename-cache`. Use `convert-cache` only with trusted
-1.x input. The other four commands operate on local v2 caches.
+`restore-cache`, `rename-cache` and `subset-cache`. Use `convert-cache` only
+with trusted 1.x input. The other commands operate on local v2 caches.
 
 Staged files use normal file permissions subject to the process umask and
 directory ACLs. For example, a umask of `022` normally produces `0644` files.
@@ -323,6 +323,42 @@ verified data files, copy any provenance to the new snapshot ID and
 publish `latest` last. Existing snapshots stay readable until cleanup.
 In `cache_history()`, `base_snapshot` identifies the previous current
 snapshot and `source_snapshot` identifies the source of the contents.
+
+## Create a local dated subset
+
+Save this as `/tmp/subset.yaml`. The cache roots resolve relative to the
+specification file.
+
+```yaml
+source_cache: ionbus-reference/market
+dest_cache: sample-cache
+datasets:
+  Daily_prices:
+    dest_name: ES_prices
+    instruments: [ES]
+    start_date: 2024-01-03
+    columns: [Date, Ticker, Close]
+```
+
+```bash
+subset-cache /tmp/subset.yaml --dry-run --count
+subset-cache /tmp/subset.yaml
+```
+
+The Python equivalent is `v2.local_subset("/tmp/subset.yaml")` after
+`from ionbus_parquet_cache import v2`. The original
+`python -m ionbus_parquet_cache.local_subset` entry point uses 1.x.
+
+The example selects one row. The writer pins the source snapshot and
+publishes an independent dated dataset. Use `--source-snapshot ID` to
+read a specific retained version. Repeat runs skip an unchanged source
+snapshot and spec. Use `--force` to republish. Each dataset reports its
+own result, so one failure can leave other subsets successfully published.
+
+In history, `base_snapshot` links to the preceding local version and
+`source_snapshot` identifies the input. JSON provenance includes the
+source and destination cache paths and the subset specification path.
+Review them with `sync-cache pull --dry-run` before sharing the subset.
 
 ## Rename a local dataset
 
