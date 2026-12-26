@@ -1,18 +1,8 @@
-# Local version 2 reference site
+# Local cache reference
 
-Import local RC1 datasets directly from `ionbus_parquet_cache`. Keep the two
-cache roots separate. The 1.x writers and maintenance tools in this tree
-recognize ID-only manifests even without `latest`. The released 1.8.2.0
-guard can miss these datasets when the pointer is absent. Older tools
-may classify live v2 files as orphans. If a dataset contains both layouts, stop writers,
-back it up and review both histories before restoring a known-good copy
-in a separate root.
-
-The installed v2 commands are `convert-cache`, `sync-cache`, `cleanup-cache`,
-`restore-cache`, `rename-cache`, `subset-cache`, `yaml-create-datasets`,
-`update-cache`, `import-npd`, `repair-cache` and `publish-catalog`.
-Use `convert-cache` only
-with trusted 1.x input. The other commands operate on local v2 caches.
+Build a small example site, inspect its manifests and try the local
+commands below. Each cache has its own root. Each dataset has its own
+history and a single writer.
 
 Staged files use normal file permissions subject to the process umask and
 directory ACLs. For example, a umask of `022` normally produces `0644` files.
@@ -150,8 +140,7 @@ Calendar dates are Arrow `date32` for all partition granularities. Pandas
 keeps `.dt` access, although timestamp resolution can change. Only
 timezone-free midnight timestamps can be converted to calendar dates.
 Use `NonDatedParquetDataset.import_snapshot()` for Parquet files or Hive
-directories. A synced v2 dataset is independently writable. Convert
-legacy datasets before updating them.
+directories. A synced dataset is independently writable.
 
 ## Import a non-dated snapshot
 
@@ -176,74 +165,6 @@ Use `--info-file PATH` for YAML notes, annotations and column descriptions.
 Omitted fields carry forward. Use `--provenance-file PATH` for a YAML mapping
 specific to this snapshot. The writer stores it as JSON and records the
 reference in the manifest.
-
-## Convert a trusted local 1.x cache
-
-**Use 1.8.2.0 as the minimum version for any 1.x tools still in use
-during migration.** Its guard recognizes `latest` and name-prefixed
-manifests. Keep 1.x tools pointed exclusively at the old cache root.
-
-Version 2 accepts only text and integer YAML mapping keys. Quote keys
-such as `"NO"`, `"on"`, `"yes"`, `"off"`, `"2024-01-01"` and `"1.50"`
-to preserve their spelling. For example, write `{"NO": Norway}` because
-the YAML parser interprets unquoted `NO` as false. Integer keys may
-remain unquoted. This rule applies to keys, so boolean and date values
-can stay as they are.
-
-**Only use a trusted source.** The converter is the only version 2 tool
-that reads 1.x pickles. Both preview and conversion can execute Python
-code when loading metadata, non-dated info or provenance. Keep these
-files inside the source cache. The preview builds a temporary
-copy, so allow enough free space. It prints metadata and provenance that
-may include local configuration. The destination must be a new path
-outside the source. The converter includes existing `yaml/` and `code/`
-directories. Review their contents before sharing.
-
-```bash
-python -m ionbus_parquet_cache.convert_cache /data/cache-v1 /data/cache-v2 --dry-run
-python -m ionbus_parquet_cache.convert_cache /data/cache-v1 /data/cache-v2
-python -m ionbus_parquet_cache.convert_cache /data/cache-v1 /data/prices-v2 --dataset Daily_prices Quotes --all-snapshots
-```
-
-By default only the newest snapshot of each dataset is converted. Add
-`--all-snapshots` to both commands for full retained history. Conversion
-preserves snapshot IDs and reuses shared files. It cannot reconstruct rows
-lost by an earlier update or remove historical duplicates. Validate the
-result on a copy before switching applications.
-
-Use `--dataset` with one or more exact names to limit conversion. A name
-selects both dated and non-dated datasets when both exist. Unknown names
-stop conversion. The cache-wide `yaml/` and `code/` directories are
-included even for a partial conversion.
-
-Both modes check all selected snapshot metadata and provenance before
-copying data. The error report identifies the dataset kind, name, snapshot
-ID and affected fields. Fix unsupported values in a trusted working copy
-or narrow the selection. Keep the source stable during conversion because
-the converter rereads metadata one snapshot at a time to bound memory.
-
-Data files requiring physical date conversion are rewritten with Zstd
-compression, even if the source used Snappy. Conversion processes one
-source row group at a time and preserves its boundaries up to PyArrow's
-writer limit. Allow memory for the largest decoded row group. Other
-data files are copied byte for byte.
-
-### Switch applications and roll back
-
-1. Keep the 1.x environment and original root available. Pause writers and
-   incoming syncs while making a consistent copy. Rehearse conversion on
-   that trusted copy first.
-2. Compare snapshot IDs, date ranges, row counts, keys and representative
-   values in the two environments. Check notes and provenance. If you
-   selected full history, open at least one older snapshot by ID.
-3. For the actual switch, stop writes, convert the final source to a fresh
-   destination and repeat the checks. Point version 2 readers at that
-   destination. Keep one writer per dataset and resume it only after
-   validating reads.
-4. To roll back, stop version 2 writes and syncs. Switch both the software
-   and the cache path back to 1.x. The original root stops at the point of
-   conversion. Preserve the version 2 directory and replay later updates
-   from the upstream data source if needed. There is no reverse converter.
 
 ## Low-level storage
 

@@ -78,7 +78,7 @@ manifests but can miss an ID-only v2 dataset when its pointer is absent.
 Never run 1.x cleanup or writers against a v2 root. The stricter YAML key checks
 begin in v2. Quote text keys that YAML would interpret as booleans,
 nulls, dates or decimals. For example, use `{"NO": Norway}` to preserve
-the country code. See the [local migration notes](docs/design/local_reference.md#convert-a-trusted-local-1x-cache).
+the country code.
 
 Version 2 readers, writers, sync and maintenance commands never load pickles,
 including provenance. Keep the legacy decoder isolated in the converter.

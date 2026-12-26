@@ -1,173 +1,170 @@
-# ionbus_parquet_cache
-
-> **Version 2 RC1** uses local Parquet manifests. See the [local guide](docs/design/local_reference.md)
-> for the current API and commands. Convert trusted 1.x caches into a separate
-> directory. The reference below describes 1.x.
+# IonBus Parquet Cache
 
 ![IonBus Parquet Cache](ionbus_parquet_cache.png)
 
-<!-- TOC start (generated with https://bitdowntoc.derlin.ch/) -->
+Store time series and reference tables as versioned Parquet datasets.
+Read a specific snapshot, update a date range, or copy selected datasets
+between local caches. Readers can keep using their selected snapshot while
+a writer publishes the next one.
 
-- [Installation](#installation)
-- [Table of Contents](#table-of-contents)
-- [What is this library?](#what-is-this-library)
-- [Quick Start](#quick-start)
-   * [Reading data](#reading-data)
-   * [Creating and updating datasets](#creating-and-updating-datasets)
-- [Reading Data](#reading-data-1)
-   * [Basic reading](#basic-reading)
-   * [Filtering data](#filtering-data)
-   * [Using with other tools](#using-with-other-tools)
-   * [Checking for updates](#checking-for-updates)
-   * [Reading from historical snapshots](#reading-from-historical-snapshots)
-   * [Snapshot history and provenance](#snapshot-history-and-provenance)
-   * [Reading non-dated (reference) data](#reading-non-dated-reference-data)
-- [Dataset Types](#dataset-types)
-   * [DatedParquetDataset (DPD)](#datedparquetdataset-dpd)
-   * [NonDatedParquetDataset (NPD)](#nondatedparquetdataset-npd)
-   * [Search order and naming conventions](#search-order-and-naming-conventions)
-   * [Specifying dataset type](#specifying-dataset-type)
-- [Using Multiple Caches](#using-multiple-caches)
-- [Updating Data](#updating-data)
-   * [Creating a new dataset (from YAML)](#creating-a-new-dataset-from-yaml)
-   * [Routine updates (from metadata)](#routine-updates-from-metadata)
-   * [Backfill (add historical data)](#backfill-add-historical-data)
-   * [Restate (fix bad data)](#restate-fix-bad-data)
-- [Writing a DataSource](#writing-a-datasource)
-   * [Minimal example](#minimal-example)
-   * [With chunking for large datasets](#with-chunking-for-large-datasets)
-   * [Post-update bookkeeping](#post-update-bookkeeping)
-   * [Snapshot provenance](#snapshot-provenance)
-   * [Built-in sources](#built-in-sources)
-- [Credentials and Secrets](#credentials-and-secrets)
-- [YAML Configuration](#yaml-configuration)
-   * [Basic example](#basic-example)
-   * [With data transformations](#with-data-transformations)
-   * [Annotations](#annotations)
-   * [Notes](#notes)
-   * [Column descriptions](#column-descriptions)
-   * [Configuration reference](#configuration-reference)
-- [Data Cleaning](#data-cleaning)
-- [Instrument Hash Bucketing](#instrument-hash-bucketing)
-   * [What is it and when to use it?](#what-is-it-and-when-to-use-it)
-   * [Configuration](#configuration)
-   * [Reading with an instrument filter](#reading-with-an-instrument-filter)
-   * [Incremental updates and bucketed datasets](#incremental-updates-and-bucketed-datasets)
-   * [DataSource.get_data() returning None](#datasourceget_data-returning-none)
-- [Update Operations](#update-operations)
-   * [Temp directory](#temp-directory)
-   * [Update lock](#update-lock)
-- [CLI Tools](#cli-tools)
-   * [yaml-create-datasets](#yaml-create-datasets)
-   * [update-cache](#update-cache)
-   * [local-subset](#local-subset)
-   * [import-npd](#import-npd)
-   * [cleanup-cache](#cleanup-cache)
-   * [sync-cache](#sync-cache)
-   * [Sync Functions](#sync-functions)
-- [Common Patterns](#common-patterns)
-   * [Detecting new data](#detecting-new-data)
-      + [Refreshing a single dataset](#refreshing-a-single-dataset)
-      + [Refreshing all datasets](#refreshing-all-datasets)
-      + [Polling for updates in a loop](#polling-for-updates-in-a-loop)
-   * [Setting up a daily update job](#setting-up-a-daily-update-job)
-   * [Reading across multiple caches](#reading-across-multiple-caches)
-   * [Discovering available datasets](#discovering-available-datasets)
-
-<!-- TOC end -->
-
-A Python library for managing versioned Parquet datasets with automatic date partitioning, snapshot versioning, and multi-cache support.
+**Version 2 RC1 supports local filesystem paths.** HTTP, S3 and GCS access
+are planned for a later release.
 
 ## Installation
 
-PyPI project:
+RC1 requires Python 3.9 or newer. Once the candidate is published, choose
+one of these commands.
 
 ```bash
-pip install ionbus-parquet-cache
+python -m pip install "ionbus-parquet-cache==2.0.0.0rc1"
 ```
-
-Conda package:
 
 ```bash
-conda install -c ionbus ionbus-parquet-cache
+conda install -c conda-forge -c ionbus "ionbus-parquet-cache=2.0.0.0rc1"
 ```
 
-Import package:
+For a local candidate build, pass the wheel path to `python -m pip install`.
+
+[Upgrading an existing 1.x cache](UPGRADING.md)
+
+## Quick start
+
+This example creates a temporary cache, writes two days of prices, imports
+a reference table and reads both by cache alias. It needs no external data.
 
 ```python
-import ionbus_parquet_cache
-```
+import datetime as dt
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-Maintainers: release instructions live in [RELEASING.md](RELEASING.md).
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
-## Table of Contents
-
-- [What is this library?](#what-is-this-library)
-- [Quick Start](#quick-start)
-- [Reading Data](#reading-data)
-- [Dataset Types](#dataset-types)
-- [Using Multiple Caches](#using-multiple-caches)
-- [Updating Data](#updating-data)
-- [Writing a DataSource](#writing-a-datasource)
-- [Credentials and Secrets](#credentials-and-secrets)
-- [YAML Configuration](#yaml-configuration)
-- [Data Cleaning](#data-cleaning)
-- [CLI Tools](#cli-tools)
-- [Common Patterns](#common-patterns)
-
-## What is this library?
-
-This library helps you manage large Parquet datasets that:
-
-- **Grow over time** (daily market data, log files, sensor readings)
-- **Need versioning** (track what data looked like at any point in time)
-- **Live in multiple locations** (local SSD, team share, firm-wide storage)
-- **Require incremental updates** (add new data without rewriting everything)
-
-Key concepts:
-
-| Concept | What it means |
-|---------|---------------|
-| **Snapshot** | A versioned view of your dataset at a point in time |
-| **Date partition** | Data is organized by year, quarter, month, or day |
-| **DataSource** | A class you write to fetch data from your source (API, database, files) |
-| **Cache** | A directory containing datasets and their metadata |
-
-## Quick Start
-
-### Reading data
-
-```python
-from ionbus_parquet_cache import CacheRegistry
-
-# Point to your cache directory
-registry = CacheRegistry.instance(my_cache="/path/to/cache")
-
-# Read data into a pandas DataFrame
-df = registry.read_data(
-    "md.futures_daily",
-    start_date="2024-01-01",
-    end_date="2024-03-31",
+from ionbus_parquet_cache import (
+    CacheRegistry, DataSource, DatedParquetDataset, NonDatedParquetDataset,
 )
+
+
+class Prices(DataSource):
+    def available_dates(self):
+        return dt.date(2024, 1, 2), dt.date(2024, 1, 3)
+
+    def get_data(self, spec):
+        dates = pd.date_range(spec.start_date, spec.end_date)
+        return pd.DataFrame({"Date": dates, "Close": 100 + dates.day})
+
+
+with TemporaryDirectory() as work:
+    root = Path(work) / "market"
+    prices = DatedParquetDataset(
+        cache_dir=root, name="Daily_prices", date_partition="day"
+    )
+    snapshot = prices.update(Prices(prices))
+
+    source = Path(work) / "symbols.parquet"
+    pq.write_table(pa.table({"Symbol": ["ES", "NQ"]}), source)
+    symbols = NonDatedParquetDataset(cache_dir=root, name="symbols")
+    symbols.import_snapshot(source)
+
+    registry = CacheRegistry()
+    registry.add_cache("site_a_market_data_cache", root)
+    frame = registry.read_data(
+        "site_a_market_data_cache:Daily_prices", start_date="2024-01-03"
+    )
+    assert frame.Close.tolist() == [103]
+    assert registry.read_data("site_a_market_data_cache:symbols").shape == (2, 1)
+
+    pinned = DatedParquetDataset.open(root, "Daily_prices", snapshot=snapshot)
+    assert pinned.to_table().num_rows == 2
 ```
 
-### Creating and updating datasets
+Use the constructor to create a dataset and `open(root, name)` to restore
+an existing dataset's configuration. A **dated dataset** partitions rows
+by calendar date and optionally by other columns. The date column is Arrow
+`date32`. A **non-dated dataset** imports a complete Parquet file or Hive
+directory on each refresh.
+
+## Snapshots and writers
+
+A dataset's `latest` file selects an immutable manifest at
+`_meta_data/<ID>.parquet`. The manifest lists every data file needed by
+that snapshot. Several snapshots can share a file. Optional provenance
+lives at `_provenance/<ID>.json`. Normal opens read the pointer and manifest
+without listing the history.
+
+**Assign one writer per dataset.** Different datasets can update concurrently.
+Serialize updates, imports, incoming syncs, repair, cleanup, restore and
+rename for the same dataset. An optional update lock does not coordinate
+all these operations. Allow readers time to finish before retiring history.
+
+An open dataset stays pinned. Check `is_update_available()` or call
+`refresh()` to advance it. If `latest` is missing or corrupt, open a known
+ID with `snapshot=...` or request a read-only scan with
+`ignore_latest=True`. Review the [repair procedure](docs/design/local_reference.md#low-level-storage)
+before rebuilding the pointer.
+
+## Multiple caches and sites
+
+A site can publish one DuckDB catalog describing several independent
+caches. The catalog advertises datasets and expected update schedules.
+Each dataset publishes its own snapshots without rewriting the catalog.
+See [publish a site catalog](docs/design/local_reference.md#publish-a-site-catalog).
+
+Register local roots with `registry.add_cache(alias, path)`. You can also set
+`IBU_PARQUET_CACHE="local|/data/local,team|/data/team"` before creating a registry.
+An alias such
+as `site_a_market_data_cache` is a local choice. Use `alias:dataset` to
+select one cache. For unqualified names the registry checks caches in
+registration order, looking for a dated dataset first within each cache.
+An unavailable root raises an error. You can also pass `cache_name=` with
+an unqualified name.
+
+## Local commands
+
+The [local guide](docs/design/local_reference.md) includes a reproducible
+example site and complete command sequences. Run any command with `--help`
+for its arguments.
+
+| Task | Command | Behavior |
+|---|---|---|
+| Create or reconfigure | `yaml-create-datasets` | Reads a trusted YAML file |
+| Update | `update-cache` | Uses saved configuration |
+| Import reference data | `import-npd` | Publishes a complete snapshot |
+| Copy between roots | `sync-cache` | Takes source first for both push and pull |
+| Materialize a dated subset | `subset-cache` | Uses a YAML selection |
+| Recover a pointer | `repair-cache` | Verifies the newest manifest with `--rebuild-latest` |
+| Retire history | `cleanup-cache` | Previews unless given `--apply` |
+| Trim, undo a trim or roll back | `restore-cache` | Previews a new snapshot unless given `--apply` |
+| Rename | `rename-cache` | Previews unless given `--apply` |
+| Publish listings | `publish-catalog` | Builds a DuckDB file from site and listing YAML |
 
 ```bash
-# 1. Create YAML config (e.g., /path/to/cache/yaml/my_dataset.yaml)
-# 2. Create DataSource in cache/code/my_source.py
-# 3. Create the dataset:
-
-python -m ionbus_parquet_cache.yaml_create_datasets /path/to/cache/yaml/my_dataset.yaml my_dataset
-
-# 4. For routine updates (uses stored config, no YAML needed):
-
-python -m ionbus_parquet_cache.update_datasets /path/to/cache my_dataset
+yaml-create-datasets /data/market/yaml/prices.yaml Daily_prices --dry-run
+update-cache /data/market Daily_prices --dry-run
+sync-cache pull /data/market /data/copy --dataset Daily_prices --dry-run
+cleanup-cache /data/market Daily_prices --keep-last 5 --grace-seconds 3600
 ```
 
-See [YAML Configuration](#yaml-configuration) and [Writing a DataSource](#writing-a-datasource) for details.
+Review source and cleaner code before running a YAML creation or update,
+even with `--dry-run`. Sync copies `yaml/` and `code/` by default without
+executing them. Use `--no-yaml` or `--no-code` to exclude those directories.
+Saved configuration still travels in the manifest. Matching immutable data
+and provenance files with the same path and size skip hashing by default.
+Use `--verify` for a full checksum check of selected files. See
+[sync conflicts and renames](docs/design/local_reference.md#local-sync).
+
+## Python reference
+
+- [Reading data](#reading-data), [filters](filtering.md) and [history](#snapshot-history-and-provenance)
+- [Writing a DataSource](#writing-a-datasource) and [credentials](#credentials-and-secrets)
+- [YAML configuration](#yaml-configuration) and [data cleaning](#data-cleaning)
+- [Instrument hash bucketing](#instrument-hash-bucketing)
 
 ## Reading Data
+
+The following examples assume an existing cache with a dated
+`md.futures_daily` dataset and a non-dated `ref.instrument_master` dataset.
 
 ### Basic reading
 
@@ -264,7 +261,6 @@ df_old = archive_dpd.read_data(
 # Compare the two
 print(f"Current rows: {len(df_current)}")
 print(f"Old rows: {len(df_old)}")
-diff = df_current.compare(df_old)
 ```
 
 ### Filtering data
@@ -386,7 +382,7 @@ to log provenance.
 # Read from current snapshot (default)
 df = registry.read_data("md.futures_daily", start_date="2024-01-01")
 
-# Inspect the latest available snapshot suffix
+# Inspect the snapshot selected by the registry
 suffix = registry.get_latest_snapshot("md.futures_daily")
 print(suffix)  # e.g. "1H4DW01"
 
@@ -431,7 +427,7 @@ history = registry.cache_history("md.futures_daily", snapshot="1H4DW01")
 Lineage records include the operation (`initial`, `update`, `backfill`,
 `restate`, or `unknown`), the base snapshot, the first snapshot in the cache
 lineage, requested/added/rewritten date ranges, and optional instrument scope.
-Legacy snapshots without lineage return a history entry with
+Snapshots without lineage return a history entry with
 `status="missing_lineage"` instead of failing.
 
 If a DPD DataSource stores external snapshot provenance, or an NPD import
@@ -440,6 +436,7 @@ that payload. Load it explicitly when needed:
 
 ```python
 provenance = dpd.read_provenance()
+npd = registry.get_dataset("ref.instrument_master")
 provenance = npd.read_provenance()
 provenance = registry.read_provenance("md.futures_daily", snapshot="1H4DW01")
 ```
@@ -459,210 +456,6 @@ df = registry.read_data("ref.instrument_master")
 
 # Read from a specific historical snapshot
 df = registry.read_data("ref.instrument_master", snapshot="1H4DW00")
-```
-
-## Dataset Types
-
-### DatedParquetDataset (DPD)
-
-For time-series data that grows over time. Data is partitioned by date (year, quarter, month, or day) and optionally by additional columns.
-
-Examples: daily prices, minute bars, trade logs, sensor readings.
-
-```python
-# Reading a DPD
-dpd = registry.get_dataset("md.futures_daily")
-df = dpd.read_data(start_date="2024-01-01", end_date="2024-03-31")
-```
-
-### NonDatedParquetDataset (NPD)
-
-For reference/static data that is replaced entirely on each update. No date partitioning.
-
-Examples: instrument master, exchange calendars, lookup tables.
-
-```python
-# Reading an NPD
-npd = registry.get_dataset("ref.instrument_master")
-df = npd.read_data()
-```
-
-Import externally produced NPD snapshots from a parquet file or directory:
-
-```bash
-python -m ionbus_parquet_cache.import_npd \
-    /path/to/cache ref.instrument_master /source/instruments.parquet
-```
-
-Attach optional notes, annotations, column descriptions, and explicit
-provenance when importing:
-
-```bash
-python -m ionbus_parquet_cache.import_npd \
-    /path/to/cache ref.instrument_master /source/instruments.parquet \
-    --info-file /source/instruments.info.yaml \
-    --provenance-file /source/instruments.provenance.yaml
-```
-
-### Search order and naming conventions
-
-When you call `get_dataset("name")`, the registry searches:
-1. Cache 1: DPD named "name", then NPD named "name"
-2. Cache 2: DPD named "name", then NPD named "name"
-3. ... and so on through all registered caches
-
-This means if a DPD and NPD have the same name, the DPD will always be found first, which can be confusing. To avoid this, use namespace prefixes:
-
-| Prefix | Description | Example |
-|--------|-------------|---------|
-| `md.` | Market data | `md.futures_daily`, `md.equity_prices` |
-| `ref.` | Reference/static data | `ref.instrument_master`, `ref.exchange_calendar` |
-| `der.` | Derived/computed data | `der.volatility_surface`, `der.risk_factors` |
-| `alt.` | Alternative data | `alt.sentiment_scores`, `alt.weather` |
-
-These are just conventions - use whatever prefixes make sense for your organization. The key is to avoid giving a DPD and NPD the same name.
-
-### Specifying dataset type
-
-Use `DatasetType` to explicitly specify which type of dataset to search for. This is useful when a DPD and NPD might have similar names.
-
-**Registry methods supporting `dataset_type`:**
-- `get_dataset(name, dataset_type=...)` - returns the dataset object
-
-Other registry methods (`read_data`, `read_data_pl`, `pyarrow_dataset`) use the default search order (DPD first, then NPD). To control the type for these, first get the dataset explicitly:
-
-```python
-from ionbus_parquet_cache import CacheRegistry, DatasetType
-
-registry = CacheRegistry.instance(cache="/path/to/cache")
-
-# Only search for dated datasets
-dpd = registry.get_dataset("md.prices", dataset_type=DatasetType.DATED)
-
-# Only search for non-dated datasets
-npd = registry.get_dataset("ref.instruments", dataset_type=DatasetType.NON_DATED)
-
-# Then read from the specific dataset
-df = dpd.read_data(start_date="2024-01-01")
-```
-
-## Using Multiple Caches
-
-The `CacheRegistry` lets you search across multiple cache locations in priority order:
-
-```python
-from ionbus_parquet_cache import CacheRegistry
-
-# Register caches in priority order (local paths or GCS URLs)
-registry = CacheRegistry.instance(
-    local="c:/Users/me/cache",          # Checked first (fast SSD)
-    team="n:/team/cache",               # Checked second
-    firm="gs://my-bucket/parquet-cache" # GCS — checked last (authoritative)
-)
-
-# Reads from the first cache containing the dataset
-df = registry.read_data("md.futures_daily", start_date="2024-01-01")
-
-# See what's available across all caches
-print(registry.data_summary())
-
-# Force reading from a specific cache
-df = registry.read_data("md.futures_daily", cache_name="firm")
-```
-
-### Auto-loading caches from an environment variable
-
-Set `IBU_PARQUET_CACHE` to pre-register caches without any code change. The
-registry reads this variable on first instantiation.
-
-Format: `name|location,name|location`
-
-```bash
-# Local paths
-export IBU_PARQUET_CACHE="local|/data/cache,team|/mnt/team/cache"
-
-# Mix of local and GCS
-export IBU_PARQUET_CACHE="local|/data/cache,prod|gs://my-bucket/parquet-cache"
-```
-
-```python
-# No arguments needed — caches loaded from IBU_PARQUET_CACHE automatically
-registry = CacheRegistry.instance()
-df = registry.read_data("md.futures_daily")
-```
-
-### GCS caches
-
-GCS paths (`gs://bucket/prefix`) are supported for **reading** and **syncing**.
-Direct GCS-backed writes and dataset updates are not yet supported — the intended
-workflow is to update locally and sync to GCS with `sync-cache push`. Full
-GCS write support is planned for a future release.
-
-Install the GCS dependency (only required when a `gs://` path is actually used):
-
-```bash
-pip install gcsfs
-```
-
-Authentication uses [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) — run `gcloud auth application-default login` or set `GOOGLE_APPLICATION_CREDENTIALS` to a service-account key file.
-
-## Updating Data
-
-**Assign one responsible writer to each dataset.** Different writers can
-update different datasets in the same cache concurrently. Never overlap
-writes to the same dataset. Coordinate updates, imports, syncs into the
-dataset, trims and cleanup scripts through its owner. The optional local
-update lock covers only cooperating dated updates.
-
-Use the CLI tools to update datasets. This keeps updates separate from your reading code.
-
-There are three common CLI tools for creating or updating cache data:
-
-| Tool | Purpose |
-|------|---------|
-| `yaml-create-datasets` | Create new DPDs or update DPDs from YAML config |
-| `update-cache` | Routine DPD updates using stored metadata (no YAML needed) |
-| `import-npd` | Import a parquet file or directory as an NPD snapshot |
-
-### Creating a new dataset (from YAML)
-
-```bash
-# Create a specific dataset defined in YAML
-python -m ionbus_parquet_cache.yaml_create_datasets /path/to/config.yaml md.futures_daily
-
-# Create all datasets defined in the YAML file
-python -m ionbus_parquet_cache.yaml_create_datasets /path/to/config.yaml
-```
-
-### Routine updates (from metadata)
-
-Once a dataset exists, update it without needing YAML files:
-
-```bash
-# Update all existing datasets
-python -m ionbus_parquet_cache.update_datasets /path/to/cache
-
-# Update specific dataset(s)
-python -m ionbus_parquet_cache.update_datasets /path/to/cache md.futures_daily
-
-# Preview without making changes
-python -m ionbus_parquet_cache.update_datasets /path/to/cache --dry-run --verbose
-```
-
-### Backfill (add historical data)
-
-```bash
-# Fetch data back to 2020 (preserves existing data)
-python -m ionbus_parquet_cache.update_datasets /path/to/cache md.futures_daily \
-    --backfill --start-date 2020-01-01
-```
-
-### Restate (fix bad data)
-
-```bash
-# Replace data for a date range
-python -m ionbus_parquet_cache.update_datasets /path/to/cache md.futures_daily \
-    --restate --start-date 2024-01-15 --end-date 2024-01-20
 ```
 
 ## Writing a DataSource
@@ -725,7 +518,7 @@ class MySource(DataSource):
 ### Post-update bookkeeping
 
 Override `on_update_complete(suffix, previous_suffix)` to run any bookkeeping after all partitions
-have been written and the snapshot is published. `suffix` is the new snapshot key, and 
+have been written and the snapshot is published. `suffix` is the new snapshot key, and
 `previous_suffix` is the prior snapshot (or None on first update). `self.start_date`,
 `self.end_date`, and `self.instruments` are still set from `prepare()` at this
 point, so you have full context about what was just run.
@@ -760,7 +553,7 @@ updating a separate provenance table, sending a completion notification.
 Use `get_provenance(suffix, previous_suffix)` when you want opaque,
 cache-local provenance to travel with a snapshot without being loaded during
 normal reads. The default implementation returns `{}`. If your DataSource
-returns a non-empty dictionary, the cache writes it as a gzip-compressed pickle
+returns a non-empty dictionary, the cache writes it as a JSON
 sidecar under `_provenance/` and stores only a small reference in snapshot
 metadata.
 
@@ -789,8 +582,9 @@ class MySource(DataSource):
 ```
 
 Return `{}` to skip writing a sidecar. The hook must return a dictionary.
-Because provenance sidecars are pickles, treat synced caches that contain them
-as trusted Python artifacts, the same way you treat DPD snapshot metadata.
+Use JSON values, finite numbers, dates and datetimes. Dictionary keys may
+be strings or integers. Convert tuples, sets and custom objects to supported
+values before publication.
 
 ### Built-in sources
 
@@ -865,11 +659,11 @@ in YAML files. YAML configuration is saved into snapshot metadata and may be
 copied when caches are synced.
 
 Treat `source_init_args`, `cleaning_init_args`,
-`sync_function_init_args`, `notes`, and `column_descriptions` as non-secret
+`notes`, and `column_descriptions` as non-secret
 configuration only: endpoint URLs, timeouts, project names, table names,
 dataset notes, column blurbs, and other values that are safe to keep in
 metadata.
-DataSources, DataCleaners, and sync functions that need secrets should read
+DataSources and DataCleaners that need secrets should read
 them from environment variables or an external credential provider and fail
 clearly if a required value is missing.
 
@@ -998,7 +792,7 @@ old_annotations = ds.get_annotations(snapshot="1H4DW00")
 
 The method returns a copy of the current or requested snapshot dictionary, or
 `{}` when missing. DPDs store annotations in captured YAML snapshot metadata.
-NPDs store them in the optional NPD info sidecar written by `--info-file` or
+NPDs store them in the manifest using `--info-file` or
 `import_snapshot(info=...)`.
 
 ### Notes
@@ -1027,7 +821,7 @@ old_notes = ds.get_notes(snapshot="1H4DW00")
 ```
 
 The method returns `str | None`. DPDs store notes in captured YAML snapshot
-metadata. NPDs store notes in the optional NPD info sidecar. Missing notes
+metadata. NPDs store notes in the manifest. Missing notes
 return `None`; an explicit empty string is returned as `""`.
 
 ### Column descriptions
@@ -1062,7 +856,7 @@ old_descriptions = ds.get_column_descriptions(snapshot="1H4DW00")
 
 The method returns a copy of the current or requested snapshot dictionary, or
 `{}` when missing. DPDs store descriptions in captured YAML snapshot metadata.
-NPDs store them in the optional NPD info sidecar.
+NPDs store them in the manifest.
 
 ### Configuration reference
 
@@ -1087,11 +881,8 @@ NPDs store them in the optional NPD info sidecar.
 | `source_location` | `str` | `""` | Location of DataSource class: empty for built-in sources, `code/file.py` for cache-local file, `module://pkg.mod` for installed package |
 | `source_class_name` | `str` | required | Name of the DataSource class |
 | `source_init_args` | `dict` | `{}` | Non-secret arguments passed to DataSource constructor |
-| `use_update_lock` | `bool` | `False` | Set to `True` to opt into local update locking. This does not provide a global lock across VMs or GCS sync jobs. |
-| `lock_dir` | `str` | `None` | Optional writable directory for local update lock files. Relative paths are resolved from the cache root. `gs://` lock dirs are rejected until GCS-backed locking exists. |
-| `sync_function_location` | `str` | `None` | Optional post-sync function location: empty for built-in, `code/file.py` for cache-local file, or `module://pkg.mod` for installed package |
-| `sync_function_name` | `str` | `None` | Optional sync function or callable class name to run when explicitly requested by `sync-cache` |
-| `sync_function_init_args` | `dict` | `{}` | Non-secret kwargs used to instantiate class-based sync functions |
+| `use_update_lock` | `bool` | `False` | Set to `True` to opt into local update locking. This does not provide a global lock across VMs or sync jobs. |
+| `lock_dir` | `str` | `None` | Optional writable directory for local update lock files. Relative paths are resolved from the cache root. |
 | `columns_to_drop` | `list[str]` | `[]` | Columns to remove from the data |
 | `columns_to_rename` | `dict[str, str]` | `{}` | Mapping of old column names to new names |
 | `dropna_columns` | `list[str]` | `[]` | Drop rows where any of these columns are null |
@@ -1305,7 +1096,7 @@ Without the `instruments` filter, `read_data()` returns all tickers as normal.
 > would silently overwrite the other instruments already stored in that file.
 > Full-universe updates (no `instruments` argument) work correctly. Support for
 > partial-instrument updates requires a read-merge path that is not yet
-> implemented — see PLAN.md for the design.
+> implemented.
 
 ### DataSource.get_data() returning None
 
@@ -1324,610 +1115,3 @@ keeps the previous snapshot. This also applies to restatements.
 This behavior applies both in non-bucketed and bucketed datasets. In bucketed
 mode, the base class short-circuits immediately when a bucket has no instruments
 for a period — `get_data_for_bucket()` is never called.
-
-## Update Operations
-
-### Temp directory
-
-During an update, partition files are written to a temporary directory inside
-the dataset directory (`<dataset>/_tmp_<suffix>/`) and moved into place at
-publish time. Keeping the temp directory on the same filesystem as the
-destination means the final "move" is a rename — a directory-entry update with
-no data copied. This makes publish fast regardless of dataset size.
-
-The `_tmp_<suffix>/` directory is visible while the update runs, which lets you
-monitor write progress. It is removed automatically when the update completes
-(success or failure). If you see a stale `_tmp_*/` directory it means a
-previous update was killed before it could clean up — safe to delete manually.
-
-### Update lock
-
-With `use_update_lock=True`, `update()` writes a `<name>_update.lock` file and
-removes it on completion. If a second process tries to update the same dataset
-while a lock exists, it raises `UpdateLockedError` immediately with the locking
-host, PID, age, and instructions for clearing it:
-
-```
-UpdateLockedError: Dataset 'eod_prices_bucketed' is locked for update.
-  Lock file : /path/to/cache/eod_prices_bucketed/eod_prices_bucketed_update.lock
-  Locked by : my-host.local (PID 12345)
-  Started   : 2026-04-19T10:30:00 (2.3 minutes ago)
-
-  To remove the lock and allow new updates:
-    Shell : rm /path/to/.../eod_prices_bucketed_update.lock
-    Python: dpd.clear_update_lock(force=True)
-```
-
-To clear a stale lock (e.g. after a process was killed):
-
-```python
-dpd.clear_update_lock()          # checks PID is dead first (same host only)
-dpd.clear_update_lock(force=True)  # unconditional
-```
-
-**Configuration options:**
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `lock_dir` | `None` (dataset dir) | Override local lock file location. Useful when the local dataset directory is read-only. Lock filename is `<name>_update.lock` within this directory. `gs://` lock dirs are rejected until GCS-backed locking exists. |
-| `use_update_lock` | `False` | Set to `True` to opt into local update locking. Local locks coordinate only processes sharing the same lock directory; they do not provide a global lock across VMs or GCS sync jobs. |
-
-## CLI Tools
-
-### yaml-create-datasets
-
-Create new datasets or update existing ones using YAML configuration.
-
-The first argument is the path to the YAML file. The second optional argument
-is the dataset name. The cache directory is determined from the YAML file
-(via `cache_dir` key) or defaults to one directory up from the YAML file.
-
-```bash
-# Create/update all datasets defined in YAML
-python -m ionbus_parquet_cache.yaml_create_datasets /path/to/config.yaml
-
-# Create/update a specific dataset
-python -m ionbus_parquet_cache.yaml_create_datasets /path/to/config.yaml md.futures_daily
-
-# Specify date range for initial load
-python -m ionbus_parquet_cache.yaml_create_datasets /path/to/config.yaml \
-    --start-date 2024-01-01 --end-date 2024-03-31
-
-# Preview without making changes
-python -m ionbus_parquet_cache.yaml_create_datasets /path/to/config.yaml --dry-run --verbose
-
-# Update using a different DataSource but keep existing cache configuration
-python -m ionbus_parquet_cache.yaml_create_datasets /path/to/alt_source.yaml md.futures_daily \
-    --preserve-config
-```
-
-The `--preserve-config` option keeps the existing cache structure (date_partition, partition_columns, etc.) and only uses the YAML file for the DataSource definition. This is useful when you want to update a cache using a different data provider without changing how the data is partitioned or organized.
-
-### update-cache
-
-Update existing datasets using stored metadata (no YAML files needed).
-
-The first argument is the cache directory. The second optional argument
-is the dataset name.
-
-```bash
-# Update all datasets with new data
-python -m ionbus_parquet_cache.update_datasets /path/to/cache
-
-# Update a specific dataset
-python -m ionbus_parquet_cache.update_datasets /path/to/cache md.futures_daily
-
-# Backfill historical data
-python -m ionbus_parquet_cache.update_datasets /path/to/cache \
-    --backfill --start-date 2020-01-01
-
-# Restate (fix bad data)
-python -m ionbus_parquet_cache.update_datasets /path/to/cache \
-    --restate --start-date 2024-01-15 --end-date 2024-01-20
-
-# Update specific instruments only
-python -m ionbus_parquet_cache.update_datasets /path/to/cache \
-    --instruments ES,NQ
-
-# Preview without making changes
-python -m ionbus_parquet_cache.update_datasets /path/to/cache --dry-run --verbose
-```
-
-### local-subset
-
-Create a normal local `DatedParquetDataset` snapshot from a filtered source DPD
-snapshot in another cache. The source cache may be local or GCS; the destination
-cache must be local. NPDs are not supported by this command.
-
-The typical use is a cloud-to-local working copy: pull a narrow slice of a
-larger cache to a local machine, run repeated local jobs against that data, and
-refresh the local copy by re-running the subset spec. The destination remains a
-normal local DPD and the library does not prevent ordinary DPD updates, but
-manual or incremental writes are not the expected maintenance path for a local
-subset.
-
-Keep the subset YAML file. It is the durable source of truth for refreshing the
-local subset; the destination cache metadata records provenance, the resolved
-source snapshot, and the spec hash/path for audit and idempotence, but it does
-not store a complete replayable copy of the spec. For local/manual workflows,
-put subset specs under the destination cache's `yaml/` directory, for example
-`~/cache/quiet-subsets/yaml/etfs.subset.yaml`. The cache's `code/` directory may
-be empty for this workflow. For scheduled workers or shared jobs, keeping the
-specs in version-controlled job configuration and passing explicit spec paths is
-also appropriate.
-
-```yaml
-source_cache: gs://quiet-cache/prod
-dest_cache: ~/cache/quiet-subsets
-
-datasets:
-  md.equities_daily:
-    dest_name: md.etfs_daily
-    source_snapshot: latest
-    start_date: 2020-01-01
-    instruments_file: etfs.txt
-    columns: [date, month, instrument_id, close]
-```
-
-`dest_name` can differ from the source dataset name. As a standard pattern, use
-a subset-specific local name such as `md.etfs_daily` or
-`md.equities_daily.subset.etfs`; that keeps the complete remote dataset
-available under its real name and makes local subset reads explicit. Reusing the
-source dataset name is allowed when the source and destination caches differ,
-and is useful when you intentionally want the local cache to shadow the remote
-cache in registry lookup order.
-
-```bash
-# Create or update all local subsets in the spec
-python -m ionbus_parquet_cache.local_subset etfs.subset.yaml
-
-# Preview actions without writing
-python -m ionbus_parquet_cache.local_subset etfs.subset.yaml --dry-run --verbose
-
-# Process one dataset entry
-python -m ionbus_parquet_cache.local_subset etfs.subset.yaml \
-    --dataset md.equities_daily
-```
-
-Re-running the same spec is idempotent: if the resolved source snapshot and
-effective spec hash match the latest local subset provenance, the command skips
-publishing a new snapshot unless `--force` is supplied. The effective hash uses
-the normalized contents of `instruments_file`, so changing that file changes the
-planned local subset even when the path stays the same.
-
-Column projections must include the inherited DPD layout columns: `date_col`,
-`partition_columns`, `instrument_column` when configured, and `sort_columns`.
-The destination keeps the source layout, including date partitioning, instrument
-bucketing, sort columns, and row group size.
-
-Partition columns are structural: they must be available during
-materialization, but normal DPD layout rules may store them in directory names
-rather than in each parquet file. If a subset matches zero rows, no destination
-snapshot is published.
-
-### import-npd
-
-Import a parquet file or directory as a complete `NonDatedParquetDataset`
-snapshot. Use this when reference/static data has already been produced outside
-the parquet cache and should be stored under a cache-managed NPD name.
-
-```bash
-# Import one parquet file
-python -m ionbus_parquet_cache.import_npd \
-    /path/to/cache ref.instrument_master /source/instruments.parquet
-
-# Import a directory containing parquet files
-python -m ionbus_parquet_cache.import_npd \
-    /path/to/cache ref.exchange_calendar /source/exchange_calendar/
-
-# Import with snapshot info and explicit provenance
-python -m ionbus_parquet_cache.import_npd \
-    /path/to/cache ref.instrument_master /source/instruments.parquet \
-    --info-file /source/instruments.info.yaml \
-    --provenance-file /source/instruments.provenance.yaml
-
-# Preview without copying
-python -m ionbus_parquet_cache.import_npd \
-    /path/to/cache ref.instrument_master /source/instruments.parquet \
-    --dry-run
-
-# Skip the PyArrow dataset-open validation for trusted/already validated data
-python -m ionbus_parquet_cache.import_npd \
-    /path/to/cache ref.instrument_master /source/instruments.parquet \
-    --skip-validation
-```
-
-By default, the command validates that the source can be opened as a PyArrow
-parquet dataset before copying. `--skip-validation` still requires the source
-to exist; single-file sources must end in `.parquet`, and directory sources
-must contain at least one `.parquet` file. Direct imports into `gs://` caches
-are not supported; import locally and use `sync-cache push`.
-
-`--info-file` is an optional strict YAML mapping with only these top-level
-keys: `notes`, `annotations`, and `column_descriptions`. Missing fields carry
-forward from the previous NPD snapshot. Unknown keys are errors. Notes may be
-long YAML block strings; there are intentionally no per-field CLI flags.
-
-```yaml
-notes: |
-  Long human notes are fine.
-
-annotations:
-  vendor: example
-
-column_descriptions:
-  instrument_id: Quiet symbology_v2 listing-level UUID.
-  vendor_symbol: Vendor ticker-like symbol.
-```
-
-`--provenance-file` is a separate YAML mapping for explicit per-snapshot
-provenance. It never carries forward from the previous NPD snapshot.
-
-### cleanup-cache
-
-Analyze disk usage and generate cleanup scripts. Snapshot cleanup generates scripts
-without modifying the cache. Trim mode (`--keep-days`, `--before-date`) renames files
-immediately (marking them for deletion) but requires running the generated script to
-actually delete them.
-
-For dated snapshots, cleanup protects every Parquet file referenced by
-any retained snapshot, including files written during earlier updates.
-Regenerate old cleanup scripts with the fixed version before running them.
-If the dataset changes after analysis, regenerate the script.
-
-Generated scripts use the naming pattern `_cleanup_{suffix}.bat/.sh` where
-`{suffix}` is a 7-character base-36 timestamp (e.g., `_cleanup_1H4DW00.bat`).
-
-```bash
-# List all snapshots and reclaimable space (no action taken)
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache
-
-# Keep only the 3 most recent snapshots, generate cleanup script
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --keep-last 3
-
-# Target snapshots older than 30 days
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --older-than 30
-
-# Target a specific snapshot suffix
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --snapshot 1H4DW00
-
-# Find orphaned files (not in any snapshot) - generates cleanup script
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --find-orphans
-
-# Analyze only DPDs or only NPDs
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --dpd-only
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --npd-only
-
-# Analyze specific datasets
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --dataset md.futures_daily
-
-# TRIM: Remove old data (dangerous - modifies files immediately)
-# Generates _cleanup_{suffix}_delete.bat/.sh and _cleanup_{suffix}_undo.bat/.sh
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --keep-days 252
-python -m ionbus_parquet_cache.cleanup_cache /path/to/cache --before-date 2023-01-01
-```
-
-Output includes a generated script path. Review the script, then run it to delete files.
-
-### sync-cache
-
-Use trusted source caches only. Planning a sync, including a dry run, reads
-the selected dated snapshots' pickle metadata from local storage or GCS.
-It uses the recorded file lists to include unchanged partitions written by
-earlier snapshots. A GCS source missing a referenced file fails before the
-transfer starts.
-
-Copy data between cache locations. Supports local paths and GCS (`gs://`).
-S3 support will be implemented in a future release.
-
-```bash
-# Sync all datasets
-python -m ionbus_parquet_cache.sync_cache push /local/cache /remote/cache
-python -m ionbus_parquet_cache.sync_cache pull gs://my-bucket/cache /local/cache
-
-# Sync specific datasets (whitelist)
-python -m ionbus_parquet_cache.sync_cache push /local/cache gs://my-bucket/cache \
-    --datasets md.futures_daily
-python -m ionbus_parquet_cache.sync_cache push /local/cache gs://my-bucket/cache \
-    --datasets md.futures_daily md.equity_daily
-
-# Exclude specific datasets (blacklist)
-python -m ionbus_parquet_cache.sync_cache pull gs://my-bucket/cache /local/cache \
-    --ignore-datasets eod_prices_bucketed
-
-# Sync specific snapshots
-python -m ionbus_parquet_cache.sync_cache pull gs://my-bucket/cache /local/cache \
-    --datasets md.futures_daily --snapshot 1H4DW01 1H4DW02
-
-# Include all historical snapshots (not just current)
-python -m ionbus_parquet_cache.sync_cache push /local/cache gs://my-bucket/cache \
-    --datasets md.futures_daily --all-snapshots
-
-# Copy dataset with a new name (single dataset only)
-python -m ionbus_parquet_cache.sync_cache push /local /remote \
-    --rename "md.futures:md.futures_backup"
-
-# Delete files at destination not in source (local only)
-python -m ionbus_parquet_cache.sync_cache push /local /remote --delete
-
-# Continuous sync from GCS (daemon mode)
-python -m ionbus_parquet_cache.sync_cache pull gs://my-bucket/cache /local \
-    --daemon --update-interval 60
-
-# Parallel upload/download (8 workers by default)
-python -m ionbus_parquet_cache.sync_cache push /local/cache gs://my-bucket/cache \
-    --workers 16
-
-# Copy files, then run configured post-sync functions
-python -m ionbus_parquet_cache.sync_cache push /local/cache gs://my-bucket/cache \
-    --run-sync-functions
-
-# Copy files, then run a command-line sync function for selected snapshots
-python -m ionbus_parquet_cache.sync_cache push /local/cache /mounted/cache \
-    --datasets md.futures_daily \
-    --sync-function module://my_library.sync_utils:SyncProvenance \
-    --sync-function-init-args '{"catalog_url": "https://catalog.example.com"}'
-
-# Retry post-sync functions after files were already copied
-python -m ionbus_parquet_cache.sync_cache push /local/cache gs://my-bucket/cache \
-    --run-sync-only
-```
-
-GCS sync uses size-based change detection. Requires `pip install gcsfs`.
-For DPDs, sync copies the snapshot metadata pickle, every parquet file
-referenced by that metadata, and any provenance sidecar that follows the
-expected naming convention for the selected snapshot. For NPDs, sync copies
-the selected snapshot file/directory plus convention-named info/provenance
-sidecars under `non-dated/{name}/_meta_data/` and
-`non-dated/{name}/_provenance/` when present. No extra flag is required.
-Custom sidecar files outside the expected names are not part of the sync
-contract and must be managed separately.
-
-Post-sync functions are optional side-effect hooks for work that should happen
-after selected cache files are copied. See [Sync Functions](#sync-functions).
-
-### Sync Functions
-
-Use sync functions when publishing a cache needs supplemental work after the
-snapshot files are in place, such as recording sync events, updating an
-external catalog, publishing asset-registry rows, or syncing auxiliary metadata
-that is intentionally outside the cache snapshot.
-
-Sync functions require a local source cache because YAML configuration and
-cache-local hook code are loaded from the source cache. The destination may be
-a local filesystem path, another disk or mounted filesystem, or GCS. Pulls,
-remote-source pushes, and remote-to-remote syncs do not run sync functions.
-
-Execution guarantees:
-
-- Functions run after all selected cache files have copied successfully.
-- Functions run serially in deterministic dataset/snapshot order, not in the
-  file-copy worker pool.
-- `--dry-run` cannot be combined with sync functions because hooks may perform
-  external side effects.
-- `--run-sync-only` verifies that selected destination snapshot files already
-  exist before running hooks.
-- One function failure stops subsequent functions and makes `sync-cache` exit
-  nonzero.
-- Files already copied are not rolled back.
-- Use `--run-sync-only` to retry the post-sync phase after fixing a failed
-  function.
-
-YAML-configured sync functions use the same location rules as DataSources:
-
-```yaml
-datasets:
-  md.futures_daily:
-    sync_function_location: code/sync_functions.py
-    sync_function_name: sync_provenance
-    sync_function_init_args:
-      catalog_url: https://catalog.example.com
-```
-
-Configured per-dataset sync functions currently come from DPD YAML entries.
-NPD sync targets are supported, but NPDs do not yet have a YAML configuration
-contract; use the CLI `--sync-function` override for NPD sync hooks.
-
-Function example:
-
-```python
-from pathlib import Path
-
-
-def log_sync_event(
-    source_dataset_name: str,
-    dest_dataset_name: str,
-    dataset_type: str,
-    snapshot_id: str,
-    source_location: str,
-    dest_location: str,
-) -> None:
-    log_path = Path(dest_location) / "_sync_events.log"
-    with log_path.open("a", encoding="utf-8") as f:
-        f.write(
-            f"{dataset_type} {source_dataset_name} -> "
-            f"{dest_dataset_name} {snapshot_id}\n"
-        )
-```
-
-Class-based hooks can use `sync_function_init_args`:
-
-```python
-class CatalogPublisher:
-    def __init__(self, catalog_url: str):
-        self.catalog_url = catalog_url
-
-    def __call__(
-        self,
-        source_dataset_name: str,
-        dest_dataset_name: str,
-        dataset_type: str,
-        snapshot_id: str,
-        source_location: str,
-        dest_location: str,
-    ) -> None:
-        publish_snapshot_to_catalog(
-            catalog_url=self.catalog_url,
-            dataset=dest_dataset_name,
-            dataset_type=dataset_type,
-            snapshot=snapshot_id,
-            location=dest_location,
-        )
-```
-
-### rename-cache
-
-Rename a DatedParquetDataset directory in place. This updates the metadata
-files (which store the dataset name internally) and renames the directory — the
-parquet data files themselves are untouched.
-
-```bash
-# Preview what would happen (no changes made)
-python -m ionbus_parquet_cache.rename_cache /path/to/cache old_name new_name --dry-run
-
-# Rename for real
-python -m ionbus_parquet_cache.rename_cache /path/to/cache old_name new_name
-```
-
-**Recovery ordering** (safe at any interruption point):
-1. Write new `<new_name>_<suffix>.pkl.gz` metadata files alongside the old ones
-2. Rename directory `old_name/` → `new_name/`
-3. Delete old `<old_name>_*.pkl.gz` from `new_name/_meta_data/` (cleanup only)
-
-If interrupted at step 1, delete the new metadata files — the old cache is
-untouched. If interrupted at step 2, rename the directory back.
-
-## Common Patterns
-
-### Detecting new data
-
-For long-running processes or notebooks, you may want to check if new snapshots are available and reload the data.
-
-#### Refreshing a single dataset
-
-Use `refresh()` to check for and load a newer snapshot. It returns `True` if a newer snapshot was found and loaded, `False` otherwise.
-
-```python
-from ionbus_parquet_cache import CacheRegistry
-
-registry = CacheRegistry.instance(cache="/path/to/cache")
-dpd = registry.get_dataset("md.futures_daily")
-
-# Check if new data is available and refresh if so
-if dpd.refresh():
-    print("Dataset was refreshed with new data!")
-else:
-    print("Already on latest snapshot")
-```
-
-This works the same for non-dated datasets (NPDs):
-
-```python
-npd = registry.get_dataset("ref.instrument_master")
-
-if npd.refresh():
-    print("Reference data updated!")
-```
-
-#### Refreshing all datasets
-
-For long-running notebooks where you've accessed multiple datasets, use `refresh_all()` to refresh everything at once. It refreshes all DPDs and NPDs that have been accessed via the registry.
-
-```python
-# Refresh all cached datasets (useful in long-running notebooks)
-if registry.refresh_all():
-    print("Some datasets were refreshed!")
-else:
-    print("All datasets already current")
-```
-
-#### Polling for updates in a loop
-
-For continuous processes, combine `refresh()` with a polling loop:
-
-```python
-from ionbus_parquet_cache import CacheRegistry
-import time
-
-registry = CacheRegistry.instance(cache="/path/to/cache")
-dpd = registry.get_dataset("md.futures_daily")
-
-while True:
-    # Check for new snapshots periodically
-    if dpd.refresh():
-        print("New data available!")
-
-    # Use the data
-    df = dpd.read_data(start_date="2024-01-01")
-    process(df)
-
-    time.sleep(60)
-```
-
-### Setting up a daily update job
-
-Create a shell script or cron job:
-
-```bash
-#!/bin/bash
-# daily_update.sh
-
-CACHE_DIR="/path/to/cache"
-
-# Update all existing datasets (uses stored metadata)
-python -m ionbus_parquet_cache.update_datasets "$CACHE_DIR" --verbose
-
-# Generate cleanup script (keep last 5 snapshots)
-# Creates _cleanup_{suffix}.sh - review and run to delete old snapshots
-python -m ionbus_parquet_cache.cleanup_cache "$CACHE_DIR" --keep-last 5
-
-# Sync to team share
-python -m ionbus_parquet_cache.sync_cache push "$CACHE_DIR" /team/cache
-```
-
-### Reading across multiple caches
-
-```python
-from ionbus_parquet_cache import CacheRegistry
-
-# Register multiple caches in priority order
-registry = CacheRegistry.instance(
-    local="/fast/local/cache",
-    firm="/slow/firm/cache",
-)
-
-# CacheRegistry picks the FIRST cache containing the dataset (in registration order)
-# It does NOT merge data across caches by date coverage
-df = registry.read_data("md.futures_daily", start_date="2020-01-01")
-
-# If your local cache only has recent data and you need historical data from
-# the firm cache, you must explicitly specify the cache:
-df_historical = registry.read_data(
-    "md.futures_daily",
-    start_date="2020-01-01",
-    end_date="2022-12-31",
-    cache_name="firm",  # Explicitly read from firm cache
-)
-```
-
-### Discovering available datasets
-
-```python
-from ionbus_parquet_cache import CacheRegistry
-
-registry = CacheRegistry.instance(cache="/path/to/cache")
-
-# List all DPDs across all registered caches
-dpds = registry.discover_all_dpds()
-for name, (cache_name, path) in dpds.items():
-    print(f"DPD: {name} (in {cache_name})")
-
-# List all NPDs across all registered caches
-npds = registry.discover_all_npds()
-for name, (cache_name, path) in npds.items():
-    print(f"NPD: {name} (in {cache_name})")
-
-# Get summary of all datasets
-summary_df = registry.data_summary()
-print(summary_df)
-```

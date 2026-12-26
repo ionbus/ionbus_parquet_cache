@@ -33,7 +33,7 @@ and full-history conversion, then updates the converted dataset twice.
 It checks the original files by hash and reopens them with 1.x.
 The workers block Python socket connections and common cloud imports.
 
-Also rehearse [migration and rollback](docs/design/local_reference.md#switch-applications-and-roll-back)
+Also rehearse migration and rollback
 with a trusted copy of a representative cache before switching production.
 
 ## Publish

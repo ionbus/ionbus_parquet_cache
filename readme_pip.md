@@ -1,43 +1,32 @@
-# ionbus_parquet_cache
+# IonBus Parquet Cache
 
-> **Version 2 RC1** uses local Parquet manifests. See the [local guide](https://github.com/ionbus/ionbus_parquet_cache/blob/main/docs/design/local_reference.md)
-> for the current API and commands. Convert trusted 1.x caches into a separate
-> directory. The reference below describes 1.x.
+Keep dated and reference datasets in local Parquet files. Update a date
+range, read a retained snapshot by ID, or synchronize a selection of
+datasets between caches.
 
-Python tools for managing versioned Parquet datasets with date partitioning,
-snapshot versioning, multi-cache lookup, YAML-driven dataset creation, NPD
-snapshot imports, and CLI workflows for update, cleanup, and synchronization.
+Version 2 RC1 supports local filesystem paths and Python 3.9 or newer.
+Each dataset publishes its own Parquet manifest and a small `latest`
+pointer. Readers stay on their selected snapshot until refreshed. Assign
+one writer to each dataset.
 
-## Installation
+## Read an existing cache
 
-```bash
-pip install ionbus-parquet-cache
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+registry = CacheRegistry()
+registry.add_cache("market", "/data/market")
+prices = registry.read_data("market:Daily_prices", start_date="2024-01-01")
 ```
 
-Or install from source:
+Use `read_data()` for pandas, `read_data_pl()` for Polars and `to_table()`
+for Arrow. The package also includes YAML-driven updates, non-dated
+imports, local subsets, retention tools and DuckDB site catalogs.
 
-```bash
-pip install -e .
-```
-
-## Includes
-
-- `CacheRegistry` for reading from one or more cache locations
-- `DatedParquetDataset` for date-partitioned, incrementally updated datasets
-- `NonDatedParquetDataset` for full-refresh reference datasets
-- `DataSource` and `DataCleaner` extension points
-- YAML configuration helpers for declarative dataset setup
-- Snapshot lineage, cache history, YAML annotations, notes, column
-  descriptions, and optional external provenance sidecars
-- CLI modules for dataset creation, NPD imports, updating, cleanup, cache sync,
-  and post-sync hooks
-
-Full [documentation on GitHub](https://github.com/ionbus/ionbus_parquet_cache).
-
-## Requirements
-
-- Python >= 3.9
-- See `pyproject.toml` under `[project].dependencies` for runtime dependencies
+See the [quick start](https://github.com/ionbus/ionbus_parquet_cache#quick-start)
+for a runnable example that creates its own data, or the
+[local guide](https://github.com/ionbus/ionbus_parquet_cache/blob/main/docs/design/local_reference.md)
+for command examples.
 
 ## License
 
