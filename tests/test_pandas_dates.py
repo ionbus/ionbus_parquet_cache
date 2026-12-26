@@ -41,6 +41,12 @@ def test_read_time_precedence(calendar, monkeypatch):
     else:
         assert pd.api.types.is_datetime64_dtype(default.day.dtype)
 
+    for empty in ("", "  "):
+        monkeypatch.setenv(ENV, empty)
+        pd.testing.assert_frame_equal(calendar.read_data("calendar"), default)
+    with pytest.raises(ipc.ValidationError, match="date_mode"):
+        dataset.read_data(date_mode="")
+
     monkeypatch.setenv(ENV, "python")
     assert type(calendar.read_data("calendar").day.iloc[0]) is dt.date
     assert type(dataset.read_data(date_mode=None).day.iloc[0]) is dt.date
@@ -57,6 +63,21 @@ def test_read_time_precedence(calendar, monkeypatch):
     assert dataset.read_data(date_mode="python").day.iloc[0] == DAY
     assert dataset.to_table().schema.field("day").type == pa.date32()
     assert dataset.read_data_pl()["day"].to_list() == [DAY, None]
+
+
+def test_calendar_filters_and_timestamp_join(calendar):
+    default = calendar.read_data("calendar")
+    key = DAY if MODERN else pd.Timestamp(DAY)
+    assert default.loc[default.day == key, "label"].tolist() == ["one"]
+
+    dates = calendar.read_data("calendar", date_mode="python")
+    assert dates.loc[dates.day == DAY, "label"].tolist() == ["one"]
+
+    prices = calendar.read_data("calendar", date_mode="datetime")
+    timestamp = pd.Timestamp(DAY)
+    assert prices.loc[prices.day == timestamp, "label"].tolist() == ["one"]
+    other = pd.DataFrame({"day": [timestamp], "price": [42]})
+    assert prices.merge(other, on="day").label.tolist() == ["one"]
 
 
 def test_calendar_columns_and_timestamps(monkeypatch):

@@ -87,6 +87,13 @@ all calendar columns. Choose `date_mode="datetime"` for comparisons with
 2.0 and newer, the default Arrow-backed mode supports `.dt` and returns
 Python date scalars. Use `dataset.to_table()` for Arrow dates in any version.
 
+**Check equality filters when upgrading.** On an Arrow date column,
+`df.Date == pd.Timestamp("2024-01-03")` can silently return all false
+even when the date is present. Compare with `datetime.date(2024, 1, 3)`
+instead. If your code compares or joins against pandas timestamps, set
+`IBU_PARQUET_DATE_MODE=datetime` to retain RC1's behavior for the designated
+date column. An empty environment variable selects the version default.
+
 ## Switch applications and roll back
 
 1. Keep the 1.x environment and original root available. Pause writers and

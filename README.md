@@ -343,8 +343,9 @@ The following examples assume an existing cache with a dated
 
 In the development version after RC1, `read_data(date_mode=None)` checks
 `IBU_PARQUET_DATE_MODE` on every read. An explicit argument takes priority.
-With neither set, pandas 2.0 and newer use `arrow` and pandas 1.x uses
-`datetime`. The setting applies to every Arrow calendar date column in
+An empty or whitespace-only environment variable counts as unset.
+The default is `arrow` on pandas 2.0 and newer and `datetime` on pandas 1.x.
+The setting applies to every Arrow calendar date column in
 dated and non-dated datasets. Timestamp columns keep their usual types.
 
 | Mode | pandas representation | When to use it |
@@ -353,15 +354,29 @@ dated and non-dated datasets. Timestamp columns keep their usual types.
 | `datetime` | Timezone-naive `datetime64` at midnight | Comparisons with pandas timestamps |
 | `python` | Python `datetime.date` objects | Code expecting object columns |
 
-For example, set a shell default and override it on an individual read.
+**Match the comparison value to the column type.** Comparing an Arrow date
+to a `pd.Timestamp` or an ISO date string can silently return no matches.
+Comparing a pandas datetime column to a Python `date` can do the same.
+
+```python
+from datetime import date
+import pandas as pd
+
+# Arrow dates on pandas 2+ and Python dates both compare with date objects.
+prices = registry.read_data("market:Daily_prices", date_mode="arrow")
+selected = prices[prices.Date == date(2024, 1, 3)]
+
+# Use datetime for timestamp comparisons, joins with datetime columns or resampling.
+prices = registry.read_data("market:Daily_prices", date_mode="datetime")
+selected = prices[prices.Date == pd.Timestamp("2024-01-03")]
+```
+
+For a single day, you can also filter during the read with
+`start_date="2024-01-03", end_date="2024-01-03"` in any mode.
+To use pandas datetimes by default, set this in your shell.
 
 ```bash
 export IBU_PARQUET_DATE_MODE=datetime
-```
-
-```python
-prices = registry.read_data("market:Daily_prices")  # uses the environment
-dates = registry.read_data("market:Daily_prices", date_mode="python")
 ```
 
 An unsupported value raises a validation error. This choice changes only

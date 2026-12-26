@@ -148,7 +148,9 @@ def to_pandas(
 ) -> pd.DataFrame:
     """Choose the pandas representation of calendar dates on each read."""
     if date_mode is None:
-        date_mode = os.environ.get("IBU_PARQUET_DATE_MODE")
+        date_mode = (
+            os.environ.get("IBU_PARQUET_DATE_MODE", "").strip() or None
+        )
     modern = int(pd.__version__.split(".", 1)[0]) >= 2
     if date_mode is None:
         date_mode = "arrow" if modern else "datetime"
