@@ -236,9 +236,10 @@ class Manifest:
         seen = set()
         for row in self.inventory.to_pylist():
             path = _check_reference(row)
-            if path in seen or path.split("/")[0] in (
+            if path in seen or path.split("/")[0].casefold() in (
                 "_meta_data",
                 "_provenance",
+                "_upstream.json",
                 "latest",
             ):
                 raise ValidationError(

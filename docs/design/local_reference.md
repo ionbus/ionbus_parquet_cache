@@ -110,3 +110,40 @@ Run the format and recovery tests independently with
 ```bash
 python -m pytest tests/test_local_snapshots.py tests/test_site_catalog.py tests/test_v2_datasets.py tests/test_convert_cache.py -q
 ```
+
+## Local sync and ownership
+
+Use the v2 module directly during RC1 development. The installed 1.x sync
+command still targets the older layout. The examples below assume the
+reference site above and a new destination outside the source cache.
+
+```bash
+python -m ionbus_parquet_cache.local_sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy --dry-run
+python -m ionbus_parquet_cache.local_sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy
+python -m ionbus_parquet_cache.local_sync pull /tmp/ionbus-reference/market /tmp/ionbus-copy --dataset Daily_prices --all-snapshots
+```
+
+A pull records the source root, dataset kind and name in a destination-only
+`_upstream.json`. Repeat the pull from the same source to refresh the
+replica. A copy of a replica follows its immediate source. To retrieve
+a known snapshot use `--dataset Daily_prices --snapshot 1H4DW00`.
+The destination keeps its newest snapshot selected.
+
+A first pull with `--independent` creates a writable copy. A push also
+leaves a new destination independently writable. Neither operation can
+replace an existing replica's ownership. Both directions copy cache-wide
+`yaml/` and `code/` by default, including when selecting a single dataset.
+Use `--no-yaml` and `--no-code` to skip them. A differing destination file
+stops the transfer. Preview prints metadata and provenance, so review its
+output before sharing it.
+
+To stop following a source, first review the downloaded configuration and
+code. Local updates can execute that code after takeover. The following
+command detaches the named dataset without modifying its snapshot.
+
+```bash
+python -m ionbus_parquet_cache.local_sync take-ownership /tmp/ionbus-copy Daily_prices
+```
+
+For a non-dated dataset add `--kind non-dated`. Local sync currently
+preserves destination history and does not implement deletion or renaming.

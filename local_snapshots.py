@@ -106,6 +106,10 @@ class LocalSnapshots:
     def check_writer(self) -> None:
         if os.path.lexists(self.root / "_upstream.json"):
             raise SnapshotPublishError(f"{self.name} is an upstream replica")
+        self.check_layout()
+
+    def check_layout(self) -> None:
+        """Reject legacy data before either publication or replica sync."""
         name = re.escape(self.name)
         old_metadata = re.compile(name + r"_[0-9A-Z]{7}(?:_trimmed)?\.pkl\.gz")
         directory = local_path(self.root, "_meta_data")

@@ -1,0 +1,345 @@
+"""Transfer local v2 snapshots and manage destination-local replica ownership."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
+from typing import Any
+
+from ionbus_utils.file_utils import get_file_hash
+
+from ionbus_parquet_cache import snapshot_json
+from ionbus_parquet_cache.exceptions import SyncError
+from ionbus_parquet_cache.local_snapshots import LocalSnapshots, staged_file
+from ionbus_parquet_cache.snapshot_manifest import local_path
+from ionbus_parquet_cache.v2 import _local_root, _store
+
+_RECORD = "_upstream.json"
+
+
+def _upstream(store: LocalSnapshots) -> dict | None:
+    path = store.root / _RECORD
+    if not os.path.lexists(path):
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise SyncError(f"Invalid ownership record: {path}")
+    record = snapshot_json.loads(path.read_bytes())
+    if (
+        not isinstance(record, dict)
+        or set(record) != {"root", "name", "kind"}
+        or record["name"] != store.name
+        or record["kind"] != store.kind
+        or not isinstance(record["root"], str)
+        or not Path(record["root"]).is_absolute()
+    ):
+        raise SyncError(f"Invalid ownership record: {path}")
+    return record
+
+
+def take_ownership(cache: str | Path, name: str, kind: str = "dated") -> None:
+    """Detach a validated replica. Only call after reviewing downloaded code."""
+    store = _store(cache, name, kind)
+    if _upstream(store) is None:
+        raise SyncError(f"{name} is not a replica")
+    store.check_layout()
+    store.open()
+    (store.root / _RECORD).unlink()
+
+
+@dataclass(frozen=True)
+class _Copy:
+    source: Path
+    target: Path
+    size: int
+    checksum: str
+
+    def verify(self, path: Path) -> None:
+        if (
+            not path.is_file()
+            or path.stat().st_size != self.size
+            or get_file_hash(path) != self.checksum
+        ):
+            raise SyncError(f"Size or checksum mismatch: {path}")
+
+    def needed(self) -> bool:
+        self.verify(self.source)
+        if not os.path.lexists(self.target):
+            return True
+        if self.target.is_symlink():
+            raise SyncError(
+                f"Refusing to follow destination link: {self.target}"
+            )
+        self.verify(self.target)
+        return False
+
+    def copy(self) -> None:
+        with staged_file(self.target) as staged:
+            shutil.copyfile(self.source, staged)
+            self.verify(staged)
+
+
+@dataclass
+class _Transfer:
+    destination: LocalSnapshots
+    record: dict | None
+    files: list[_Copy]
+    manifests: list[_Copy]
+    latest: str | None
+
+    def apply(self) -> None:
+        # Record the owner before any files become visible. Failed pulls
+        # can be resumed only by the same source.
+        if self.record is not None:
+            with staged_file(self.destination.root / _RECORD) as staged:
+                staged.write_bytes(snapshot_json.dumps(self.record))
+        for item in self.files:
+            item.copy()
+        for item in self.manifests:
+            item.copy()
+        if self.latest is not None:
+            self.destination._set_latest(self.latest)
+
+
+def _preview(value: Any, key: str = "metadata") -> None:
+    if isinstance(value, dict):
+        for name, item in value.items():
+            _preview(item, f"{key}.{name}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            _preview(item, f"{key}[{i}]")
+    elif isinstance(value, str) and (
+        value.startswith(("/", "~/", "./", "../"))
+        or PureWindowsPath(value).drive
+        or key.endswith(
+            (".lock_dir", ".source_cache", ".dest_cache", ".subset_spec_path")
+        )
+    ):
+        print(f"Review local path in {key}: {value}")
+
+
+def _plan(
+    source: LocalSnapshots,
+    dest: LocalSnapshots,
+    owner: dict | None,
+    ids: list[str],
+    preview: bool,
+) -> _Transfer:
+    dest.check_layout()
+    existing = _upstream(dest)
+    if existing is not None and owner != existing:
+        raise SyncError(
+            f"{dest.name} already follows another source or requires takeover"
+        )
+    if (
+        existing is None
+        and owner is not None
+        and dest.root.exists()
+        and any(dest.root.iterdir())
+    ):
+        raise SyncError(f"Cannot claim locally owned dataset {dest.name}")
+    current = max(dest._ids(), default=None)
+    pinned = None
+    if os.path.lexists(dest.root / "latest"):
+        previous = dest.open()
+        pinned = previous.header["suffix"]
+        if pinned != current and current not in ids:
+            raise SyncError(f"Stale destination pointer for {dest.name}")
+    elif current and current not in ids:
+        raise SyncError(f"Missing destination pointer for {dest.name}")
+
+    files = {}
+    manifests = []
+    for suffix in ids:
+        path = source._manifest_path(suffix)
+        checksum = get_file_hash(path)
+        manifest = source.open(suffix)
+        item = _Copy(
+            path, dest._manifest_path(suffix), path.stat().st_size, checksum
+        )
+        if item.needed():
+            manifests.append(item)
+        if preview:
+            print(f"Snapshot {source.name} {suffix}")
+            print(snapshot_json.dumps(manifest.header).decode())
+            _preview(manifest.header)
+            if manifest.header.get("provenance"):
+                provenance = source.read_provenance(manifest)
+                print(snapshot_json.dumps(provenance).decode())
+                _preview(provenance, "provenance")
+        refs = manifest.inventory.to_pylist()
+        if manifest.header.get("provenance"):
+            refs.append(manifest.header["provenance"])
+        for ref in refs:
+            relative = ref["path"]
+            item = _Copy(
+                local_path(source.root, relative),
+                local_path(dest.root, relative),
+                ref["size_bytes"],
+                ref["checksum"],
+            )
+            if relative in files and files[relative] != item:
+                raise SyncError(
+                    f"Conflicting snapshot references to {relative}"
+                )
+            files[relative] = item
+    latest = max(ids + ([current] if current else []))
+    return _Transfer(
+        dest,
+        owner if existing is None else None,
+        [item for item in files.values() if item.needed()],
+        manifests,
+        latest if latest != pinned else None,
+    )
+
+
+def _sources(root: Path, names: list[str] | None) -> list[LocalSnapshots]:
+    stores = []
+    if names is None:
+        names = [
+            p.name
+            for p in root.iterdir()
+            if p.is_dir()
+            and p.name not in ("yaml", "code", "non-dated")
+            and ((p / "latest").exists() or (p / "_meta_data").is_dir())
+        ]
+        folder = root / "non-dated"
+        if folder.is_dir():
+            names.extend(p.name for p in folder.iterdir() if p.is_dir())
+    for name in dict.fromkeys(names):
+        if name in ("yaml", "code", "non-dated"):
+            raise SyncError(f"Reserved dataset name {name}")
+        found = False
+        for kind in ("dated", "non-dated"):
+            store = _store(root, name, kind)
+            if store.root.is_dir():
+                stores.append(store)
+                found = True
+        if not found:
+            raise SyncError(f"Dataset not found: {name}")
+    if not stores:
+        raise SyncError("No datasets selected")
+    return stores
+
+
+def sync_local(
+    source: str | Path,
+    destination: str | Path,
+    *,
+    mode: str = "pull",
+    datasets: list[str] | None = None,
+    snapshots: list[str] | None = None,
+    all_snapshots: bool = False,
+    independent: bool = False,
+    include_yaml: bool = True,
+    include_code: bool = True,
+    dry_run: bool = False,
+) -> list[Path]:
+    """Return the paths selected for transfer. A dry run creates no files."""
+    src = _local_root(source).resolve(strict=True)
+    dst = _local_root(destination).resolve()
+    if src.is_relative_to(dst) or dst.is_relative_to(src):
+        raise SyncError("Source and destination must be separate cache roots")
+    if mode not in ("push", "pull") or (mode == "push" and independent):
+        raise SyncError("Use pull, pull --independent, or push")
+    if snapshots and all_snapshots:
+        raise SyncError("Select explicit snapshots or all snapshots")
+    transfers = []
+    for store in _sources(src, datasets):
+        target = _store(dst, store.name, store.kind)
+        if independent and target.root.exists() and any(target.root.iterdir()):
+            raise SyncError(
+                "Independent pulls require a new destination dataset"
+            )
+        owner = None
+        if mode == "pull" and not independent:
+            owner = {"root": str(src), "kind": store.kind, "name": store.name}
+        ids = sorted(set(snapshots)) if snapshots else [store.latest()]
+        if all_snapshots:
+            ids = sorted(set(ids).union(store._ids()))
+        transfers.append(_plan(store, target, owner, ids, dry_run))
+
+    extras = []
+    for folder, enabled in (("yaml", include_yaml), ("code", include_code)):
+        if not enabled:
+            continue
+        for path in sorted(local_path(src, folder).rglob("*")):
+            if path.is_symlink():
+                raise SyncError(f"Refusing to copy link: {path}")
+            if (
+                not path.is_file()
+                or "__pycache__" in path.parts
+                or path.name == _RECORD
+            ):
+                continue
+            relative = path.relative_to(src).as_posix()
+            item = _Copy(
+                path,
+                local_path(dst, relative),
+                path.stat().st_size,
+                get_file_hash(path),
+            )
+            if item.needed():
+                extras.append(item)
+
+    selected = [item.target for item in extras]
+    for transfer in transfers:
+        root = transfer.destination.root
+        if transfer.record:
+            selected.append(root / _RECORD)
+        selected.extend(
+            item.target for item in transfer.files + transfer.manifests
+        )
+        if transfer.latest is not None:
+            selected.append(root / "latest")
+    if dry_run:
+        for path in selected:
+            print(f"WRITE {path.relative_to(dst)}")
+    else:
+        for item in extras:
+            item.copy()
+        for transfer in transfers:
+            transfer.apply()
+    return selected
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("pull", "push"):
+        cmd = commands.add_parser(mode)
+        cmd.add_argument("source")
+        cmd.add_argument("destination")
+        cmd.add_argument("--datasets", "--dataset", nargs="+")
+        group = cmd.add_mutually_exclusive_group()
+        group.add_argument("--snapshot", dest="snapshots", nargs="+")
+        group.add_argument("--all-snapshots", action="store_true")
+        cmd.add_argument("--dry-run", action="store_true")
+        cmd.add_argument(
+            "--no-yaml", dest="include_yaml", action="store_false"
+        )
+        cmd.add_argument(
+            "--no-code", dest="include_code", action="store_false"
+        )
+        if mode == "pull":
+            cmd.add_argument("--independent", action="store_true")
+    detach = commands.add_parser(
+        "take-ownership",
+        help="Stop following the source. Review downloaded code before enabling local updates.",
+    )
+    detach.add_argument("cache")
+    detach.add_argument("name")
+    detach.add_argument(
+        "--kind", choices=["dated", "non-dated"], default="dated"
+    )
+    args = parser.parse_args()
+    if args.mode == "take-ownership":
+        take_ownership(args.cache, args.name, args.kind)
+    else:
+        sync_local(**vars(args))
+
+
+if __name__ == "__main__":
+    main()
