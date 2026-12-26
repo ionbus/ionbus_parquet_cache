@@ -227,3 +227,32 @@ agrees with every retained reference and can add older history to a newer
 cache. It never replaces a conflicting manifest, rolls back `latest` or
 deletes files. Use `--dry-run` to preview changes. The preview includes
 metadata and provenance, so review it before sharing.
+
+## Clean up local v2 history
+
+Run cleanup as the dataset's single writer. Schedule it separately from
+publication, repair and sync. This example previews one dated dataset
+and keeps its newest snapshot.
+
+```bash
+python -m ionbus_parquet_cache.local_cleanup /tmp/ionbus-reference/market Daily_prices --keep-last 1 --grace-seconds 3600
+```
+
+Use `--snapshot 1H4DW00` in place of `--keep-last 1` to retire just that
+historical ID. Add `--non-dated` for a dataset under `non-dated/`.
+Review the preview, then repeat with `--apply` to recompute the plan
+and remove the listed files. The current snapshot always stays.
+
+Choose a grace period long enough for readers to finish. The local
+planner protects **all** history until that many seconds have passed
+since the last local update of `latest`, using its modification time.
+A pointer repair restarts the wait. If updates arrive more often than
+the grace period, cleanup can stay deferred indefinitely. Use zero
+only when no readers need the old snapshots.
+
+Cleanup validates the pointer, reads every manifest and checks referenced
+file sizes before removing anything. It retires manifests first and
+removes only data and provenance unique to the retired set. The first
+daily snapshot's data file survives because the second still uses it.
+Cleanup leaves unrelated files and existing orphans alone. An interrupted
+cleanup can leave orphan files.
