@@ -655,3 +655,35 @@ class TestReadDataInstrumentsWithoutBucketing:
         )
         with pytest.raises(ValueError, match="requires instrument_column"):
             dpd.read_data_pl(instruments=["AAPL", "MSFT"])
+
+
+def test_empty_bucket_keeps_previous_file(
+    temp_cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = iter(["1AAAAAA", "1AAAAAB"])
+    monkeypatch.setattr(
+        "ionbus_parquet_cache.dated_dataset.generate_snapshot_suffix",
+        lambda: next(ids),
+    )
+    dataset = DatedParquetDataset(
+        cache_dir=temp_cache,
+        name="prices",
+        date_col="date",
+        date_partition="year",
+        instrument_column="ticker",
+        num_instrument_buckets=4,
+    )
+    # AAPL and MSFT hash to different buckets. Only AAPL refreshes.
+    source = MockBucketedDataSource(dataset, ["AAPL", "MSFT"], [2022])
+    original = dataset.update(source)
+    assert original is not None
+    partial = MockBucketedDataSource(dataset, ["AAPL"], [2022])
+    start, end = partial.available_dates()
+    updated = dataset.update(partial, start_date=start, end_date=end)
+    assert updated is not None and updated != original
+    dataset.refresh()
+    assert dataset.read_data()["ticker"].value_counts().to_dict() == {
+        "AAPL": 3,
+        "MSFT": 3,
+    }
+    assert sum(original in f.path for f in dataset._metadata.files) == 1

@@ -1305,10 +1305,11 @@ Without the `instruments` filter, `read_data()` returns all tickers as normal.
 
 ### DataSource.get_data() returning None
 
-A DataSource's `get_data()` may return `None` to signal that a partition has no
-data.  The pipeline skips that partition — no file is written and no error is
-raised.  This is useful when a DataSource does not have data for every
-combination of (ticker, year) and wants to avoid writing empty files.
+A DataSource's `get_data()` may return `None` to skip a request. The cache
+keeps the existing file for a skipped partition, even during a restatement.
+If a month is fetched in separate date chunks and only the middle chunk
+returns `None`, the cached rows for those dates survive. If every request
+returns `None`, `update()` returns `None` without publishing a snapshot.
 
 This behavior applies both in non-bucketed and bucketed datasets. In bucketed
 mode, the base class short-circuits immediately when a bucket has no instruments

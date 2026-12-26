@@ -1892,7 +1892,7 @@ class TestNoneFromGetData:
     def test_none_from_all_specs_is_skipped(
         self, simple_dpd: DatedParquetDataset
     ) -> None:
-        """When every spec returns None, update returns a suffix but writes no files."""
+        """An entirely skipped initial load publishes no snapshot."""
 
         class AllNoneSource(DataSource):
             def available_dates(self) -> tuple[dt.date, dt.date]:
@@ -1903,16 +1903,14 @@ class TestNoneFromGetData:
 
         source = AllNoneSource(simple_dpd)
 
-        simple_dpd.update(
+        suffix = simple_dpd.update(
             source,
             start_date=dt.date(2024, 1, 1),
             end_date=dt.date(2024, 1, 31),
         )
 
-        # Pipeline should complete without error; no data files written
-        # (suffix may be None if no partitions produced data, depending on
-        # whether _publish_snapshot is reached — either outcome is acceptable
-        # as long as no exception is raised)
+        assert suffix is None
+        assert simple_dpd._metadata is None
         parquet_files = (
             list(simple_dpd.dataset_dir.rglob("*.parquet"))
             if simple_dpd.dataset_dir.exists()
@@ -2157,3 +2155,73 @@ def test_daily_backfill_keeps_existing_days(temp_cache: Path) -> None:
     dataset.update(source, start_date=dt.date(2024, 1, 1), backfill=True)
     rows = dataset.read_data().sort_values("TradeDate")
     assert rows["value"].tolist() == [99, 99, 1, 1, 1, 1]
+
+
+@pytest.mark.usefixtures("replacement_ids")
+@pytest.mark.parametrize("grain", ["day", "month"])
+@pytest.mark.parametrize("restate", [False, True])
+def test_skipped_update_keeps_snapshot(
+    temp_cache: Path, grain: str, restate: bool
+) -> None:
+    dataset = DatedParquetDataset(
+        cache_dir=temp_cache,
+        name="prices",
+        date_col="TradeDate",
+        date_partition=grain,
+    )
+    original = dataset.update(ReplacementSource(dataset))
+    assert original is not None
+
+    class SkippedSource(DataSource):
+        def available_dates(self):
+            return dt.date(2024, 1, 1), dt.date(2024, 1, 3)
+
+        def get_data(self, spec):
+            return None
+
+        def get_provenance(self, *args):
+            pytest.fail("No provenance should be requested")
+
+        def on_update_complete(self, *args):
+            pytest.fail("No snapshot should be published")
+
+    day = dt.date(2024, 1, 2)
+    suffix = dataset.update(
+        SkippedSource(dataset), start_date=day, end_date=day, restate=restate
+    )
+    assert suffix is None
+    dataset.refresh()
+    assert dataset.read_data()["value"].tolist() == [1] * 6
+    assert dataset._metadata.suffix == original
+
+
+@pytest.mark.usefixtures("replacement_ids")
+@pytest.mark.parametrize("grain", ["day", "month"])
+def test_skipped_middle_day_survives_refresh(
+    temp_cache: Path, grain: str
+) -> None:
+    dataset = DatedParquetDataset(
+        cache_dir=temp_cache,
+        name="prices",
+        date_col="TradeDate",
+        date_partition=grain,
+    )
+    original = dataset.update(ReplacementSource(dataset))
+    assert original is not None
+
+    class PartialSource(ReplacementSource):
+        chunk_days = 1
+        value = 99
+
+        def get_data(self, partition_spec):
+            if partition_spec.start_date == dt.date(2024, 1, 2):
+                return None
+            return super().get_data(partition_spec)
+
+    source = PartialSource(dataset)
+    start, end = source.available_dates()
+    assert dataset.update(source, start_date=start, end_date=end)
+    dataset.refresh()
+    rows = dataset.read_data().sort_values("TradeDate")
+    assert rows["value"].tolist() == [99, 99, 1, 1, 99, 99]
+    assert dataset.read_data(snapshot=original)["value"].tolist() == [1] * 6

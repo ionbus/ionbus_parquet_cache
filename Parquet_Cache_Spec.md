@@ -5684,9 +5684,12 @@ call.
 
 ### DataSource.get_data() returning None
 
-Spec: when `get_data()` returns `None`, the pipeline skips that partition. No
-parquet file is written and no error is raised. This applies in both bucketed
-and non-bucketed modes.
+When `get_data()` returns `None`, skip that request. Carry forward the
+existing file when every request for a partition is skipped. Within a
+partially refreshed partition, preserve dates covered only by skipped
+chunks. This applies to bucketed and non-bucketed datasets, including
+restatements. If all requests are skipped, return `None` without publishing
+a snapshot, requesting provenance or calling `on_update_complete()`.
 
 In bucketed mode: `BucketedDataSource.get_data()` returns `None` immediately
 when a bucket has no instruments for the period. `get_data_for_bucket()` is

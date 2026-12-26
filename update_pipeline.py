@@ -702,7 +702,7 @@ def execute_update(
     update_start: dt.date | None = None,
     update_end: dt.date | None = None,
     instruments: list[str] | None = None,
-) -> str:
+) -> str | None:
     """
     Execute the update plan.
 
@@ -723,7 +723,7 @@ def execute_update(
         instruments: Requested instrument subset for lineage.
 
     Returns:
-        The new snapshot suffix.
+        The new snapshot suffix, or None if every request was skipped.
 
     Raises:
         DataSourceError: If data fetch fails.
@@ -745,6 +745,7 @@ def execute_update(
     min_date: dt.date | None = None
     max_date: dt.date | None = None
     partition_values_seen: dict[str, set] = defaultdict(set)
+    written_chunks: dict[Path, PartitionSpec] = {}
 
     logger.debug(
         f"Executing update for {dataset.name}: "
@@ -839,12 +840,16 @@ def execute_update(
                 temp_path,
                 row_group_size=dataset.row_group_size,
             )
+            written_chunks[temp_path] = spec
 
         if dry_run:
             logger.debug(
                 f"Dry run complete for {dataset.name}, suffix={plan.suffix}"
             )
             return plan.suffix
+
+        if not written_chunks:
+            return None
 
         logger.debug(f"Consolidating {len(plan.groups)} partition groups")
 
@@ -877,16 +882,14 @@ def execute_update(
             if daily and backfill and existing_path is not None:
                 # Backfills preserve dates already present in the cache.
                 continue
-            updated_partition_keys.add(key)
-
-            # Read all new data chunks (only files that were actually written;
-            # a file is absent when get_data() returned None for that spec)
-            tables = [
-                pq.read_table(f) for f in group.temp_files if f.exists()
+            chunks = [
+                path for path in group.temp_files if path in written_chunks
             ]
-            if not tables:
-                continue  # Every spec in this group was skipped
-            new_data = pa.concat_tables(tables)
+            if not chunks:
+                continue  # Carry forward the previous file unchanged.
+            new_data = pa.concat_tables(
+                [pq.read_table(path) for path in chunks]
+            )
 
             if not daily and existing_path is not None:
                 existing_data = pq.read_table(existing_path)
@@ -904,8 +907,18 @@ def execute_update(
                         existing_data,
                         dataset.date_col,
                     )
-
-                    combined = pa.concat_tables([existing_data, new_data])
+                elif len(chunks) < len(group.specs):
+                    # A skipped date chunk may lie between two successful
+                    # chunks. Only replace dates covered by returned chunks.
+                    if min_date is not None and max_date is not None:
+                        for path in chunks:
+                            spec = written_chunks[path]
+                            existing_data = _filter_out_date_window(
+                                existing_data,
+                                dataset.date_col,
+                                max(min_date, spec.start_date),
+                                min(max_date, spec.end_date),
+                            )
                 else:
                     # Normal/Restate: remove rows in update window from existing
                     existing_data = _filter_out_date_window(
@@ -915,7 +928,7 @@ def execute_update(
                         max_date,
                     )
 
-                    combined = pa.concat_tables([existing_data, new_data])
+                combined = pa.concat_tables([existing_data, new_data])
             else:
                 combined = new_data
 
@@ -945,6 +958,8 @@ def execute_update(
                     dict(group.partition_values),
                 )
             )
+
+            updated_partition_keys.add(key)
 
             # Clean up temp files
             for temp_file in group.temp_files:
