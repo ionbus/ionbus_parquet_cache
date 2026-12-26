@@ -90,13 +90,11 @@ def _validate_http_cache(cache_url: str, get_client=None):
         raise ValidationError("A custom client requires HTTPS")
 
 
-class HttpSnapshots(SnapshotReader):
-    """Read one dataset under a cache URL, using an optional HTTPS session factory."""
+class _HttpObjects:
+    """Bounded, redirect-free GETs for cache objects and site exports."""
 
-    def __init__(
-        self, cache_url: str, name: str, kind: str, *, get_client=None
-    ):
-        validate_dataset(name, kind)
+    def __init__(self, cache_url, get_client=None):
+        self.root = cache_url
         _validate_http_cache(cache_url, get_client)
         try:
             from fsspec.implementations.http import HTTPFileSystem
@@ -105,10 +103,6 @@ class HttpSnapshots(SnapshotReader):
                 "HTTP reads require fsspec and aiohttp"
             ) from exc
 
-        self.name = name
-        self.kind = kind
-        directory = name if kind == "dated" else f"non-dated/{name}"
-        self.root = cache_url.rstrip("/") + "/" + quote(directory)
         options = {} if get_client is None else {"get_client": get_client}
         self._client = HTTPFileSystem(
             skip_instance_cache=True,
@@ -123,10 +117,10 @@ class HttpSnapshots(SnapshotReader):
     async def _get(self, path, limit, output=None):
         session = await self._client.set_session()
         headers = {"Accept-Encoding": "identity"}
-        if path == "latest":
+        if path in (None, "latest"):
             headers["Cache-Control"] = "no-cache"
         async with session.get(
-            self._url(path),
+            self.root if path is None else self._url(path),
             headers=headers,
             allow_redirects=False,
             raise_for_status=_check_response,
@@ -159,6 +153,23 @@ class HttpSnapshots(SnapshotReader):
             return sync(self._client.loop, self._get, path, limit, output)
         except ClientError as exc:
             raise OSError(f"HTTP transfer failed for {path}") from exc
+
+    def download_catalog(self, output, limit):
+        self._request(None, limit, output)
+
+
+class HttpSnapshots(_HttpObjects, SnapshotReader):
+    """Read one dataset under a cache URL, using an optional HTTPS session factory."""
+
+    def __init__(
+        self, cache_url: str, name: str, kind: str, *, get_client=None
+    ):
+        validate_dataset(name, kind)
+        super().__init__(cache_url, get_client)
+        self.name = name
+        self.kind = kind
+        directory = name if kind == "dated" else f"non-dated/{name}"
+        self.root = cache_url.rstrip("/") + "/" + quote(directory)
 
     def _download(self, path, output, size):
         self._request(path, size, output)

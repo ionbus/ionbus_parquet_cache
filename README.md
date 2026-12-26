@@ -212,6 +212,48 @@ caches. The catalog advertises datasets and expected update schedules.
 Each dataset publishes its own snapshots without rewriting the catalog.
 See [publish a site catalog](docs/design/local_reference.md#publish-a-site-catalog).
 
+### Search site catalogs offline
+
+Use a separate local DuckDB file for the combined listings. Refresh each
+trusted site from a local catalog path, HTTP(S) URL or S3 URI. The example
+assumes a publisher with site ID `example` and cache ID `market`.
+
+```python
+from ionbus_parquet_cache import CacheRegistry, FederatedCatalog
+
+catalog = FederatedCatalog("my_sites.duckdb")
+catalog.refresh("https://example.org/catalog.duckdb")
+print(catalog.search("prices"))
+print(catalog.caches())
+print(catalog.status())
+
+registry = CacheRegistry()
+catalog.register(registry, "example", "market", alias="us")
+prices = registry.read_data("us:Daily_prices")
+registry.pull("us:Daily_prices", "/data/copy")
+```
+
+Search matches names, descriptions and tags and keeps each site's results
+separate. Reopen `my_sites.duckdb` to search without a network connection.
+A failed refresh leaves previous listings available. Refresh the catalog
+when listings change. Daily updates use the dataset's own `latest`.
+
+Call `register` in each new registry and again after a listing change.
+Omit `alias=` to reuse the saved alias or default to `<site_id>_<cache_id>`.
+Imported caches require explicit aliases, including ones on local disks.
+A listed dataset opens directly by kind. If both kinds share a name,
+dated wins by default. Pass `dataset_type=DatasetType.NON_DATED` to select
+the other one after importing `DatasetType` from `ionbus_parquet_cache`.
+
+Relative roots resolve under the catalog directory. A changed root or
+an address outside that directory needs an explicit `root=` on registration.
+For hosted roots under the site directory, `refresh` can supply `get_client=`
+for HTTPS or `filesystem=` or `anonymous=True` for S3. These settings stay
+in memory. Pass them directly to `register` when reopening offline, using
+an explicit root, or accessing a private cache from a public listing.
+
+### Local search order
+
 Register local roots with `registry.add_cache(alias, path)`. You can also set
 `IBU_PARQUET_CACHE="local|/data/local,team|/data/team"` before creating a registry.
 An alias such

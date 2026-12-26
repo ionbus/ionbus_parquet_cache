@@ -429,6 +429,8 @@ class _LegacyCacheRegistry:
         self,
         name: str,
         cache_name: str | None = None,
+        *,
+        dataset_type: DatasetType | None = None,
     ) -> str:
         """
         Return the latest snapshot suffix available for a dataset.
@@ -443,7 +445,7 @@ class _LegacyCacheRegistry:
         Raises:
             SnapshotNotFoundError: If dataset not found.
         """
-        dataset = self.get_dataset(name, cache_name)
+        dataset = self.get_dataset(name, cache_name, dataset_type)
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -474,6 +476,8 @@ class _LegacyCacheRegistry:
         name: str,
         cache_name: str | None = None,
         snapshot: str | None = None,
+        *,
+        dataset_type: DatasetType | None = None,
     ) -> dict[str, Any]:
         """
         Load optional external provenance for a dataset snapshot.
@@ -483,7 +487,9 @@ class _LegacyCacheRegistry:
             cache_name: Optional specific cache to search.
             snapshot: Optional snapshot suffix. If None, uses current.
         """
-        dataset = self._dataset_for_read(name, cache_name, snapshot)
+        dataset = self._dataset_for_read(
+            name, cache_name, snapshot, dataset_type
+        )
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -503,6 +509,7 @@ class _LegacyCacheRegistry:
         instruments: Any = None,
         *,
         date_mode: str | None = None,
+        dataset_type: DatasetType | None = None,
     ) -> pd.DataFrame:
         """
         Read data from a dataset.
@@ -525,7 +532,9 @@ class _LegacyCacheRegistry:
             SnapshotNotFoundError: If dataset not found.
             ValueError: If dates missing for DPD.
         """
-        dataset = self._dataset_for_read(name, cache_name, snapshot)
+        dataset = self._dataset_for_read(
+            name, cache_name, snapshot, dataset_type
+        )
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -560,6 +569,8 @@ class _LegacyCacheRegistry:
         cache_name: str | None = None,
         snapshot: str | None = None,
         instruments: Any = None,
+        *,
+        dataset_type: DatasetType | None = None,
     ) -> Any:
         """
         Read data from a dataset into a Polars DataFrame.
@@ -581,7 +592,9 @@ class _LegacyCacheRegistry:
             ValueError: If dates missing for DPD.
             ImportError: If polars not installed.
         """
-        dataset = self._dataset_for_read(name, cache_name, snapshot)
+        dataset = self._dataset_for_read(
+            name, cache_name, snapshot, dataset_type
+        )
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -611,6 +624,8 @@ class _LegacyCacheRegistry:
         columns: list[str] | None = None,
         cache_name: str | None = None,
         snapshot: str | None = None,
+        *,
+        dataset_type: DatasetType | None = None,
     ):
         """
         Read data from a dataset into a PyArrow Table.
@@ -630,7 +645,9 @@ class _LegacyCacheRegistry:
         Raises:
             SnapshotNotFoundError: If dataset not found.
         """
-        dataset = self._dataset_for_read(name, cache_name, snapshot)
+        dataset = self._dataset_for_read(
+            name, cache_name, snapshot, dataset_type
+        )
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -658,6 +675,8 @@ class _LegacyCacheRegistry:
         filters: list[tuple[str, str, Any]] | None = None,
         cache_name: str | None = None,
         snapshot: str | None = None,
+        *,
+        dataset_type: DatasetType | None = None,
     ):
         """
         Get the PyArrow dataset for a dataset.
@@ -676,7 +695,9 @@ class _LegacyCacheRegistry:
         Raises:
             SnapshotNotFoundError: If dataset not found.
         """
-        dataset = self._dataset_for_read(name, cache_name, snapshot)
+        dataset = self._dataset_for_read(
+            name, cache_name, snapshot, dataset_type
+        )
         if dataset is None:
             raise SnapshotNotFoundError(
                 f"Dataset '{name}' not found in any cache",
@@ -938,6 +959,7 @@ class CacheRegistry(_LegacyCacheRegistry):
     _instance = None
 
     def __init__(self):
+        self._sites = {}
         self._remotes = {}
         self._non_dated_defaults = set()
         super().__init__()
@@ -946,6 +968,19 @@ class CacheRegistry(_LegacyCacheRegistry):
         self, name, path, *, get_client=None, filesystem=None, anonymous=False
     ):
         """Register a local path or a hosted URL without opening a connection."""
+        if name in self._sites:
+            raise ValidationError("Alias belongs to a registered site")
+        self._add_cache(
+            name,
+            path,
+            get_client=get_client,
+            filesystem=filesystem,
+            anonymous=anonymous,
+        )
+
+    def _add_cache(
+        self, name, path, *, get_client=None, filesystem=None, anonymous=False
+    ):
         remote = None
         if isinstance(path, str) and path.startswith(("http://", "https://")):
             if filesystem is not None or anonymous:
@@ -997,12 +1032,34 @@ class CacheRegistry(_LegacyCacheRegistry):
                 self._cache_order.append(name)
         self._caches[name] = path
 
-    def get_dataset(self, name, cache_name=None, dataset_type=None):
-        return self._dataset_for_read(name, cache_name, None, dataset_type)
+    def _register_site(self, alias, location, identity, listings, auth):
+        if alias in self._caches and (
+            alias not in self._sites or self._sites[alias][0] != identity
+        ):
+            raise ValidationError(
+                "Alias already registered. Choose another alias."
+            )
+        kinds = {}
+        for name, kind in listings:
+            kinds.setdefault(name, set()).add(
+                DatasetType.DATED
+                if kind == "dated"
+                else DatasetType.NON_DATED
+            )
+        self._add_cache(alias, location, **auth)
+        if alias in self._cache_order:
+            self._cache_order.remove(alias)
+        self._sites[alias] = (identity, kinds)
+        for dtype, cache in (
+            (DatasetType.DATED, self._dpd_cache),
+            (DatasetType.NON_DATED, self._npd_cache),
+        ):
+            for key in list(cache):
+                if key[0] == alias and dtype not in kinds.get(key[1], ()):
+                    del cache[key]
+                    self._non_dated_defaults.discard(key)
 
-    def _dataset_for_read(
-        self, name, cache_name, snapshot, dataset_type=None
-    ):
+    def _resolve(self, name, cache_name, dataset_type):
         if ":" in name:
             if cache_name is not None:
                 raise ValidationError(
@@ -1017,6 +1074,57 @@ class CacheRegistry(_LegacyCacheRegistry):
                 raise ValidationError(
                     "Unknown cache alias or malformed reference"
                 )
+        if cache_name in self._sites:
+            kinds = self._sites[cache_name][1].get(name, ())
+            if dataset_type is None:
+                dataset_type = (
+                    DatasetType.DATED
+                    if DatasetType.DATED in kinds
+                    else DatasetType.NON_DATED
+                )
+            if dataset_type not in kinds:
+                raise SnapshotNotFoundError(
+                    f"Dataset not listed: {cache_name}:{name}"
+                )
+        return name, cache_name, dataset_type
+
+    def pull(
+        self,
+        name,
+        destination,
+        *,
+        cache_name=None,
+        dataset_type=None,
+        **options,
+    ):
+        """Pull a named hosted dataset with the registered client and listing."""
+        from ionbus_parquet_cache.local_sync import sync_local
+
+        name, alias, dtype = self._resolve(name, cache_name, dataset_type)
+        if alias not in self._remotes:
+            raise ValidationError("Choose a hosted cache by alias")
+        kind = dtype.value.replace("_", "-") if dtype else None
+        return sync_local(
+            self._caches[alias],
+            destination,
+            datasets=[name],
+            kind=kind,
+            **self._remotes[alias][1],
+            **options,
+        )
+
+    def get_dataset(self, name, cache_name=None, dataset_type=None):
+        return self._dataset_for_read(name, cache_name, None, dataset_type)
+
+    def _dataset_for_read(
+        self, name, cache_name, snapshot, dataset_type=None
+    ):
+        try:
+            name, cache_name, dataset_type = self._resolve(
+                name, cache_name, dataset_type
+            )
+        except SnapshotNotFoundError:
+            return None
         if cache_name not in self._remotes:
             return super().get_dataset(name, cache_name, dataset_type)
 
@@ -1056,6 +1164,8 @@ class CacheRegistry(_LegacyCacheRegistry):
                 try:
                     suffix = reader.latest()
                 except SnapshotNotFoundError:
+                    if cache_name in self._sites:
+                        raise
                     continue
                 # A published pointer with no matching manifest is an error.
                 manifest = reader.open(suffix)
@@ -1063,6 +1173,8 @@ class CacheRegistry(_LegacyCacheRegistry):
                 try:
                     manifest = reader.open(snapshot)
                 except SnapshotNotFoundError:
+                    if cache_name in self._sites:
+                        raise
                     continue
             dataset = cls._from_remote(url, reader, manifest)
             if snapshot is None:

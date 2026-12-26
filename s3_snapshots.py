@@ -61,6 +61,22 @@ def _access(path: str):
         raise
 
 
+def _s3_filesystem(filesystem, anonymous):
+    if filesystem is not None and anonymous:
+        raise ValidationError(
+            "Configure anonymous access on the supplied filesystem"
+        )
+    if filesystem is None:
+        try:
+            factory = fs.S3FileSystem
+        except AttributeError as exc:
+            raise ConfigurationError(
+                "Install a PyArrow build with S3 support"
+            ) from exc
+        filesystem = factory(anonymous=anonymous)
+    return filesystem
+
+
 class S3Snapshots(SnapshotReader):
     """Read a dataset with AWS credential discovery or an injected filesystem."""
 
@@ -75,18 +91,7 @@ class S3Snapshots(SnapshotReader):
     ):
         validate_dataset(name, kind)
         cache = _cache_path(cache_url)
-        if filesystem is not None and anonymous:
-            raise ValidationError(
-                "Configure anonymous access on the supplied filesystem"
-            )
-        if filesystem is None:
-            try:
-                factory = fs.S3FileSystem
-            except AttributeError as exc:
-                raise ConfigurationError(
-                    "Install a PyArrow build with S3 support"
-                ) from exc
-            filesystem = factory(anonymous=anonymous)
+        filesystem = _s3_filesystem(filesystem, anonymous)
         self.name = name
         self.kind = kind
         self.filesystem = filesystem

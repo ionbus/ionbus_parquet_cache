@@ -35,6 +35,7 @@ from ionbus_parquet_cache.exceptions import (
     UpdateLockedError,
     ValidationError,
 )
+from ionbus_parquet_cache.federated_catalog import FederatedCatalog
 from ionbus_parquet_cache.filter_utils import (
     and_filter,
     or_filter,
@@ -118,6 +119,7 @@ __all__ = [
     "SnapshotMetadata",
     # Registry
     "CacheRegistry",
+    "FederatedCatalog",
     "DatasetType",
     # Data interfaces
     "DataFrameType",
