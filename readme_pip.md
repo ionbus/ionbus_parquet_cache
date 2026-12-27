@@ -1,6 +1,7 @@
 # IonBus Parquet Cache
 
-Manage versioned Parquet datasets, search across sites with federated
+Open versioned Parquet snapshots as PyArrow datasets and query them
+with Polars or DuckDB. Search across sites with federated
 DuckDB catalogs and pull selected snapshots for offline use. Parquet
 manifests and Arrow schemas make it possible to build readers in other
 languages.
@@ -25,14 +26,17 @@ native clients. Update locally and publish to either service with `ionbus-cache 
 ## Read an existing cache
 
 ```python
+import polars as pl
 from ionbus_parquet_cache import CacheRegistry
 
 registry = CacheRegistry()
 registry.add_cache("market", "/data/market")
-prices = registry.read_data("market:Daily_prices", start_date="2024-01-01")
+prices = registry.pyarrow_dataset("market:Daily_prices", start_date="2024-01-01")
+frame = pl.scan_pyarrow_dataset(prices).select("Date", "Ticker", "Close").collect()
 ```
 
-Use `read_data()` for pandas, `read_data_pl()` for Polars and `to_table()`
+Pass the same dataset to `con.register("prices", prices)` on a DuckDB
+connection to query it with SQL. Use `read_data()` for pandas, `read_data_pl()` for Polars and `to_table()`
 for Arrow. The package also includes YAML-driven updates, non-dated
 imports, local subsets, retention tools and DuckDB site catalogs.
 

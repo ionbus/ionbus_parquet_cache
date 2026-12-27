@@ -1,45 +1,78 @@
 # IonBus Parquet Cache API reference for coding assistants
 
-Use the public `ionbus_parquet_cache` package. Use local or mounted paths
-for updates, then publish with `ionbus-cache sync push` to S3 or GCS. Read and pull HTTP(S), S3 and GCS datasets by explicit alias.
-See [hosted caches](README.md#hosted-caches) and
-[federated catalogs](README.md#federated-catalogs). See the [Quick Start](README.md#quick-start) and
-[local command guide](docs/design/local_reference.md).
+Use the public `ionbus_parquet_cache` API. Start with a PyArrow Dataset
+for Polars or DuckDB queries. Use a DataFrame method when the caller wants
+the selected rows in memory. See the [Quick Start](README.md#quick-start)
+and [local command guide](docs/design/local_reference.md).
 
-## Read a dataset
+## Open one snapshot for Polars and DuckDB
 
 ```python
-from ionbus_parquet_cache import CacheRegistry, DatedParquetDataset
+import duckdb
+import polars as pl
+from ionbus_parquet_cache import CacheRegistry
 
 registry = CacheRegistry()
 registry.add_cache("market", "/data/market")
 daily = registry.get_dataset("market:Daily_prices")
 if daily is None:
     raise LookupError("Daily_prices")
-df = daily.read_data(start_date="2024-01-01", columns=["Date", "Close"])
+
 snapshot = daily.current_suffix
-pinned = DatedParquetDataset.open("/data/market", "Daily_prices", snapshot=snapshot)
+prices = daily.pyarrow_dataset(
+    snapshot=snapshot,
+    start_date="2024-01-01",
+    end_date="2024-01-31",
+    filters=[("Ticker", "in", ["ES", "NQ"])],
+)
+
+# Polars builds a lazy plan. Collect only the final result.
+query = pl.scan_pyarrow_dataset(prices).select("Date", "Ticker", "Close")
+frame = query.sort(["Date", "Ticker"]).collect()
+
+# DuckDB can query the same Arrow dataset directly.
+with duckdb.connect() as con:
+    con.register("prices", prices)
+    rows = con.execute("""
+        SELECT Ticker, AVG(Close)
+        FROM prices GROUP BY Ticker ORDER BY Ticker
+    """).fetchall()
 ```
+
+- For a single call, use `registry.pyarrow_dataset("market:Daily_prices", ...)`.
+  Apply inclusive date bounds and [filters](filtering.md) there. Project
+  columns in Polars, SQL or `prices.scanner(columns=[...])`. Iterate
+  `scanner.to_batches()` for bounded batches. Each query can rescan the files.
+- Avoid recursive Parquet globs. The manifest selects the files for one
+  snapshot and supplies partition values missing from the stored rows.
+  A directory scan can combine several versions of the same data.
+- For eager reads, use `registry.to_table()` for Arrow, `registry.read_data_pl()`
+  for Polars or `registry.read_data()` for pandas. All three take the
+  dataset name and optional `columns=`. The two DataFrame methods also
+  accept `instruments=` on dated datasets with an instrument column.
+
+## Lookup, dates and refresh
 
 - Register each local cache under an alias. Use `alias:name` or pass
   `cache_name=` with an unqualified name. Without an alias the first
-  matching cache wins. Within a cache, dated datasets take precedence.
+  matching local cache wins. Within a cache, dated datasets take precedence.
   Use `DatasetType.NON_DATED` to select a reference table explicitly.
 - Use `CacheRegistry.instance()` for process-wide registration or a new
   `CacheRegistry()` for independent state. Both read `IBU_PARQUET_CACHE`
   on initialization. Its format is `market|/data/market,team|/data/team`.
-- Use `read_data()` for pandas, `read_data_pl()` for Polars, `to_table()`
-  for Arrow or `pyarrow_dataset()` for a dataset. Apply [filters](filtering.md)
-  before materializing large results. Sort explicitly if order matters.
 - `read_data(date_mode=None)` reads `IBU_PARQUET_DATE_MODE` at
   call time. Choose `arrow`, `datetime` or `python` explicitly to override it.
   The default is `arrow` with pandas 2+ and `datetime` with pandas 1.x.
-  See [pandas calendar dates](README.md#pandas-calendar-dates).
-- Dated data uses Arrow calendar dates. Pass ISO date strings for bounds.
-  Use `instruments=` when the dataset has an instrument column.
+  Use ISO strings for cache bounds. For equality filters in pandas,
+  compare Arrow dates with Python `datetime.date`. Comparisons with
+  strings or `pd.Timestamp` can silently return no matches. Choose
+  `date_mode="datetime"` for timestamp joins. This setting affects only
+  [pandas output](README.md#pandas-calendar-dates).
 - Open datasets stay pinned. Check `is_update_available()` and call
   `refresh()` when ready. `registry.refresh_all()` changes shared instances.
-  To reproduce a read, keep the snapshot ID and ensure it is retained.
+  After refreshing, request a new Arrow dataset and rebuild lazy queries
+  or re-register DuckDB views. To reproduce a read, keep the snapshot ID
+  and ensure the corresponding files are retained.
 - Use `get_annotations()`, `get_notes()`, `get_column_descriptions()`
   and `read_provenance()` for metadata. Dated datasets expose
   `cache_history()` for snapshot lineage.
@@ -47,6 +80,22 @@ pinned = DatedParquetDataset.open("/data/market", "Daily_prices", snapshot=snaps
   a broken pointer, pass a known `snapshot=` or use `ignore_latest=True`
   for a read-only scan. Preview `ionbus-cache repair ROOT NAME --rebuild-latest
   --dry-run` before changing the pointer.
+
+## Hosted caches and federation
+
+- Register an HTTP(S), `s3://` or `gs://` root with `registry.add_cache()`.
+  Use an explicit alias for hosted reads. HTTP needs the `[all]` extra or
+  `fsspec` and `aiohttp`. S3 and GCS use native PyArrow clients. Pass a
+  configured `filesystem=` for a custom endpoint. Keep secrets out of URLs.
+- For [federated search](README.md#federated-catalogs), set
+  `IBU_PARQUET_CATALOG` to a local DuckDB file. Refresh site listings with
+  `ionbus-cache catalog refresh SOURCE`, then use `registry.search("prices")`.
+  Use the returned alias in `registry.pyarrow_dataset("example_market:Daily_prices")`.
+  Catalog refresh and dataset refresh are independent.
+- Use `registry.pull("example_market:Daily_prices", "/data/copy")`
+  for offline use. Hosted pulls require named datasets and fetch only
+  snapshot references. Latest and explicit ID reads require no listing.
+  Full history requires listing access.
 
 ## Publish and maintain
 
@@ -62,15 +111,21 @@ snapshots, so allow enough grace before retiring history.
 | Import a complete reference table | `NonDatedParquetDataset.import_snapshot(path)` on an instance or `ionbus-cache import ROOT NAME PATH` |
 | Create a dated subset | `from ionbus_parquet_cache import local_subset` then `local_subset(spec_path)`, or `ionbus-cache subset FILE` |
 | Copy selected snapshots | `ionbus-cache sync pull SOURCE DEST --dataset NAME --dry-run` |
+| Publish local snapshots to S3 or GCS | `ionbus-cache sync push ROOT BUCKET_URI --dataset NAME --dry-run` |
 | Retire history | `ionbus-cache cleanup ROOT NAME --keep-last 5 --grace-seconds 3600` |
 | Publish a trim, undo or rollback | `ionbus-cache restore` |
 | Rename a dataset | `ionbus-cache rename ROOT OLD NEW` |
 | Advertise selected datasets | `ionbus-cache publish SITE_YAML OUTPUT` |
 
 Cleanup, restore and rename preview by default and require `--apply` to
-write. Sync uses source first for both directions. It copies YAML and code
-unless excluded with `--no-yaml` or `--no-code`. Use `--verify` to checksum
-existing files. Investigate conflicts before considering `--force`.
+write. Update on local or mounted storage. Sync takes the source first,
+defaults to the current snapshot and writes unless given `--dry-run`.
+Use `--snapshot ID` or `--all-snapshots` for history. Local sync and
+[cloud pushes](README.md#push-snapshots-to-s3-or-gcs) include cache-wide
+YAML and code unless excluded with `--no-yaml` or `--no-code`. Hosted
+pulls omit those directories. Use `--verify` to checksum existing files.
+Investigate conflicts before considering `--force`. Cloud pushes publish
+`latest` last. HTTP(S) is read-only.
 
 ## Extend the package
 

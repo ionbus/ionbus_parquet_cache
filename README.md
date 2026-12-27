@@ -2,8 +2,10 @@
 
 ![IonBus Parquet Cache](ionbus_parquet_cache.png)
 
-IonBus Parquet Cache is a Python library for managing versioned Parquet
-datasets, from daily market prices and sensor readings to reference tables.
+IonBus Parquet Cache manages versioned Parquet datasets in Python. Open a
+snapshot as a **PyArrow Dataset**, narrow it to the dates and rows you need,
+then [query it with Polars or DuckDB](#quick-start). You can work with
+large datasets without loading the full table into a pandas DataFrame.
 
 - **Update data incrementally.** Add a day of prices or correct a date range
   without rewriting the entire dataset.
@@ -26,12 +28,15 @@ datasets, from daily market prices and sensor readings to reference tables.
 - [Key Concepts](#key-concepts)
 - [Quick Start](#quick-start)
   - [Reading an existing dataset](#reading-an-existing-dataset)
+  - [Analyze with Polars](#analyze-with-polars)
+  - [Query with DuckDB](#query-with-duckdb)
+  - [Read into pandas](#read-into-pandas)
   - [Creating and updating datasets](#creating-and-updating-datasets)
 - [Reading Data](#reading-data)
   - [Basic reading](#basic-reading)
   - [Two workflows with CacheRegistry](#two-workflows-with-cacheregistry)
   - [Filtering data](#filtering-data)
-  - [Using with other tools](#using-with-other-tools)
+  - [Scanning Arrow batches](#scanning-arrow-batches)
   - [Pandas calendar dates](#pandas-calendar-dates)
   - [Checking for updates](#checking-for-updates)
   - [Cache invalidation](#cache-invalidation)
@@ -147,17 +152,82 @@ import ionbus_parquet_cache
 
 ### Reading an existing dataset
 
+Suppose you want the average closing price for each ticker in January.
+Start with a cache containing `Daily_prices` and columns `Date`, `Ticker`
+and `Close`. Replace `/data/market` with your cache root. The
+[reference cache](docs/design/local_reference.md) uses this layout.
+
 ```python
 from ionbus_parquet_cache import CacheRegistry
 
-# Point to your cache directory
-registry = CacheRegistry.instance(my_cache="/path/to/cache")
+registry = CacheRegistry()
+registry.add_cache("market", "/data/market")
 
-# Read data into a pandas DataFrame
-df = registry.read_data(
-    "md.futures_daily",
+prices = registry.pyarrow_dataset(
+    "market:Daily_prices",
     start_date="2024-01-01",
-    end_date="2024-03-31",
+    end_date="2024-01-31",
+    filters=[("Ticker", "in", ["ES", "NQ"])],
+)
+print(prices.schema)
+```
+
+The cache uses the snapshot manifest to select the right files and
+reconstruct partition columns such as `Date`. Scanning every Parquet file
+under the directory can mix historical versions and duplicate rows.
+The date bounds are inclusive. Arrow can skip partitions outside the range
+before reading rows.
+
+Choose either example below. Both use the same `prices` dataset and return
+one row per matching ticker.
+
+### Analyze with Polars
+
+Build a lazy query and call `collect()` when you want the result.
+
+```python
+import polars as pl
+
+averages = (
+    pl.scan_pyarrow_dataset(prices)
+    .group_by("Ticker")
+    .agg(pl.col("Close").mean().alias("avg_close"))
+    .sort("Ticker")
+    .collect()
+)
+print(averages)
+```
+
+### Query with DuckDB
+
+Register the Arrow dataset as a view on a DuckDB connection. You can run
+SQL directly against it without importing the prices into a database.
+
+```python
+import duckdb
+
+with duckdb.connect() as con:
+    con.register("january_prices", prices)
+    averages = con.execute("""
+        SELECT Ticker, AVG(Close) AS avg_close
+        FROM january_prices
+        GROUP BY Ticker
+        ORDER BY Ticker
+    """).fetchall()
+print(averages)
+```
+
+### Read into pandas
+
+For a DataFrame, pass the selection and desired columns to `read_data()`.
+
+```python
+df = registry.read_data(
+    "market:Daily_prices",
+    start_date="2024-01-01",
+    end_date="2024-01-31",
+    filters=[("Ticker", "in", ["ES", "NQ"])],
+    columns=["Date", "Ticker", "Close"],
 )
 ```
 
@@ -189,6 +259,27 @@ The following examples assume an existing cache with a dated
 `md.futures_daily` dataset and a non-dated `ref.instrument_master` dataset.
 
 ### Basic reading
+
+| What you want | Method |
+|---|---|
+| A lazy scan for Polars, DuckDB or PyArrow | `registry.pyarrow_dataset(name, ...)` |
+| An in-memory Arrow table | `registry.to_table(name, columns=...)` |
+| A Polars DataFrame | `registry.read_data_pl(name, columns=...)` |
+| A pandas DataFrame | `registry.read_data(name, columns=...)` |
+
+Pass date bounds, filters and an optional `snapshot=` to the cache. With
+`pyarrow_dataset()`, select columns in the consumer. For example, the
+following query reads two columns into an Arrow table.
+
+```python
+from ionbus_parquet_cache import CacheRegistry
+
+registry = CacheRegistry.instance(cache="/path/to/cache")
+futures = registry.pyarrow_dataset("md.futures_daily", start_date="2024-01-01")
+table = futures.to_table(columns=["Date", "Close"])
+```
+
+For pandas, these examples show how to limit rows and columns.
 
 ```python
 from ionbus_parquet_cache import CacheRegistry
@@ -291,14 +382,14 @@ Use the `filters` parameter to filter rows. Filters use tuple syntax: `(column, 
 
 ```python
 # Filter on any column
-df = registry.read_data(
+futures = registry.pyarrow_dataset(
     "md.futures_daily",
     start_date="2024-01-01",
     filters=[("FutureRoot", "in", ["ES", "NQ"])],
 )
 
 # Multiple filters (ANDed together)
-df = registry.read_data(
+futures = registry.pyarrow_dataset(
     "md.futures_daily",
     start_date="2024-01-01",
     filters=[
@@ -312,35 +403,29 @@ Supported operators: `=`, `==`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `not in`
 
 For complex filtering with AND/OR combinations, see [filtering.md](filtering.md).
 
-### Using with other tools
+### Scanning Arrow batches
 
-Filter at the PyArrow level before passing to DuckDB or Polars. This ensures
-partition pruning works correctly (DuckDB may not push predicates down to
-PyArrow datasets in all versions).
+For a calculation that can run a batch at a time, project only the columns
+you need. Here the filter uses `FutureRoot`, but the batches contain only
+`Date` and `Close`.
 
 ```python
-dpd = registry.get_dataset("md.futures_daily")
-
-# Filter when creating the dataset - this enables partition pruning
-dataset = dpd.pyarrow_dataset(
+futures = registry.pyarrow_dataset(
+    "md.futures_daily",
     start_date="2024-01-01",
     end_date="2024-03-31",
     filters=[("FutureRoot", "in", ["ES", "NQ"])],
 )
-
-# Use with DuckDB
-import duckdb
-result = duckdb.query("""
-    SELECT Date, AVG(Close) as avg_close
-    FROM dataset
-    GROUP BY Date
-""").df()
-
-# Use with Polars
-import polars as pl
-lf = pl.scan_pyarrow_dataset(dataset)
-df = lf.collect()
+scanner = futures.scanner(columns=["Date", "Close"], batch_size=65_536)
+missing_closes = sum(batch.column("Close").null_count for batch in scanner.to_batches())
 ```
+
+Set date bounds and known filters on the cache before handing the dataset
+to [Polars](#analyze-with-polars) or [DuckDB](#query-with-duckdb).
+This lets Arrow prune partitions even when the downstream engine cannot
+push a particular predicate into the scan. Each scan can read the files
+again. If a small selection fits in memory and you plan to reuse it,
+materialize it once with `to_table()`.
 
 ### Pandas calendar dates
 
@@ -436,46 +521,26 @@ different data.
 
 ### Reading from historical snapshots
 
-Every update creates a new snapshot with a unique suffix (7-character base-36
-encoding of the Unix timestamp, e.g. `0T4DW00`). Suffixes sort lexicographically
-in chronological order and are valid through April 5, 4453 (when 36^7 seconds
-elapses since the Unix epoch). You can read from any snapshot.
-
-**Registry methods supporting `snapshot`:**
-- `read_data(name, ..., snapshot=...)` - returns pandas DataFrame
-- `read_data_pl(name, ..., snapshot=...)` - returns Polars DataFrame
-- `pyarrow_dataset(name, ..., snapshot=...)` - returns PyArrow Dataset
-
-Use `get_latest_snapshot()` to inspect or record the exact snapshot being read
-before passing it explicitly — useful when you need a reproducible read or want
-to log provenance.
+Each published snapshot has a seven-character ID, such as `0T4DW00`.
+Record that ID alongside an analysis so you can reopen the same files
+while the snapshot is retained. `get_latest_snapshot()` returns the
+registry's current selection, which stays pinned until refreshed.
 
 ```python
-# Read from current snapshot (default)
-df = registry.read_data("md.futures_daily", start_date="2024-01-01")
-
-# Inspect the snapshot selected by the registry
 suffix = registry.get_latest_snapshot("md.futures_daily")
-print(suffix)  # e.g. "0T4DW01"
+current = registry.pyarrow_dataset("md.futures_daily", snapshot=suffix)
+older = registry.pyarrow_dataset("md.futures_daily", snapshot="0T4DW00")
+print(current.count_rows(), older.count_rows())
 
-# Pin to a specific snapshot for a reproducible read
-df = registry.read_data(
-    "md.futures_daily",
-    start_date="2024-01-01",
-    snapshot=suffix,
-)
-
-# Read from a specific historical snapshot by known suffix
-df = registry.read_data(
-    "md.futures_daily",
-    start_date="2024-01-01",
-    snapshot="0T4DW00",
-)
-
-# Also works with read_data_pl and pyarrow_dataset
+# The same historical selection works with eager reads.
+table = registry.to_table("md.futures_daily", snapshot="0T4DW00")
 df_pl = registry.read_data_pl("md.futures_daily", snapshot="0T4DW00")
-dataset = registry.pyarrow_dataset("md.futures_daily", snapshot="0T4DW00")
+df = registry.read_data("md.futures_daily", snapshot="0T4DW00")
 ```
+
+After a refresh, request a new Arrow dataset for the latest snapshot.
+Existing Polars plans and DuckDB views still refer to the dataset you
+gave them. Rebuild the plan or register the new dataset before querying it.
 
 ### Snapshot history and provenance
 
@@ -1928,8 +1993,8 @@ from ionbus_parquet_cache import CacheRegistry, DatasetType
 registry = CacheRegistry()
 registry.add_cache("web", "https://example.org/market")
 registry.add_cache("archive", "s3://example-bucket/market")
-prices = registry.read_data("web:Daily_prices", columns=["Date", "Close"])
-older = registry.read_data("archive:Daily_prices", snapshot="0T4DW00")
+prices = registry.pyarrow_dataset("web:Daily_prices", start_date="2024-01-01")
+older = registry.pyarrow_dataset("archive:Daily_prices", snapshot="0T4DW00")
 calendar = registry.get_dataset("archive:calendar", dataset_type=DatasetType.NON_DATED)
 ```
 
@@ -1938,7 +2003,10 @@ or GCS to `add_cache` using the same options as the readers below. A lookup trie
 the dated path first. If a missing object returns 403, specify the type
 as shown for `calendar` to avoid probing the dated path.
 
-Hosted dataset objects are read-only. Publish through [sync push](#push-snapshots-to-s3-or-gcs). Normal reads stay pinned until `refresh()`
+Use either dataset in the same [Polars](#analyze-with-polars) or
+[DuckDB](#query-with-duckdb) queries as a local snapshot. Hosted dataset
+objects are read-only. Publish through [sync push](#push-snapshots-to-s3-or-gcs).
+Normal reads stay pinned until `refresh()`
 or `registry.refresh_all()`. An explicit snapshot bypasses `latest` and
 leaves the pin unchanged. Discovery and summary across caches remain local.
 
@@ -2001,7 +2069,7 @@ r2 = fs.S3FileSystem(
 )
 registry = CacheRegistry()
 registry.add_cache("r2", "s3://example-bucket/market", filesystem=r2)
-r2_frame = registry.read_data("r2:Daily_prices")
+r2_prices = registry.pyarrow_dataset("r2:Daily_prices")
 ```
 
 Ordinary reads use object metadata and byte-range requests without
@@ -2137,7 +2205,7 @@ from ionbus_parquet_cache import CacheRegistry
 
 registry = CacheRegistry.instance()
 print(registry.search("prices"))
-prices = registry.read_data("example_market:Daily_prices")
+prices = registry.pyarrow_dataset("example_market:Daily_prices")
 registry.pull("example_market:Daily_prices", "/data/copy")
 ```
 
