@@ -4,7 +4,28 @@ Version 2 uses Parquet manifests and optional JSON provenance. Keep
 the original cache and its environment for rollback. Install version 2
 in a separate environment and run the commands below there. Convert local
 copies of trusted caches. Version 2 can [read hosted snapshots](README.md#hosted-caches)
-and pull them to a local cache. Writes require local or mounted storage.
+and pull them to a local cache. Update datasets locally, then
+[push snapshots to S3 or GCS](README.md#push-snapshots-to-s3-or-gcs).
+
+## Changes for scheduled jobs and cloud users
+
+Review scripts before switching environments. Convert into a separate
+local root and publish to a **new bucket prefix**. Keep the old prefix
+available to 1.x readers while you verify the new one.
+
+| 1.x workflow | Version 2 |
+|---|---|
+| `sync-cache push` to GCS | `ionbus-cache sync push /data/v2 gs://example-bucket/v2`. The publisher writes `latest` last. |
+| `gcsfs` credentials | Use PyArrow with Google Application Default Credentials. |
+| Automatic GCS search by dataset name | Register a cache and use `alias:dataset` or `cache_name=`. |
+| Standalone `sync_cache`, `cleanup_cache`, `rename_cache` modules | Use `ionbus-cache sync`, `ionbus-cache cleanup` and `ionbus-cache rename`. |
+| Sync `--daemon`, `--workers` and sync functions | Schedule repeated runs externally. Coordinate one writer per dataset. |
+| Sync `--rename` or `--ignore-datasets` | Use a [sync YAML mapping](README.md#ionbus-cache-sync) to select and rename datasets. |
+| Cleanup `--older-than` or `--find-orphans` | Select snapshots with `--keep-last` or `--snapshot` and set `--grace-seconds`. Unreferenced orphans are left alone. |
+| Cleanup `--before-date` or `--keep-days` | Calculate the cutoff and use `ionbus-cache restore trim CACHE DATASET --before DATE`. This publishes a new snapshot when applied. |
+
+Cleanup, rename and restore preview by default. Check the plan before
+adding `--apply`. Sync writes by default, so use `--dry-run` for a preview.
 
 ## Prepare the source
 

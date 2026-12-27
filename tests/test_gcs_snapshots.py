@@ -1,5 +1,6 @@
 """Exercise GCS reads and sync without credentials or a live bucket."""
 
+import os
 import subprocess
 import sys
 from datetime import timedelta
@@ -23,8 +24,18 @@ def test_native_gcs(object_server, tmp_path):
     url, root, requests, errors = object_server
     # Arrow can hold the GIL during GCS requests. Serve them from another process.
     errors["/market/denied/latest"] = 403
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(
+            None,
+            [str(Path(__file__).resolve().parents[2]), env.get("PYTHONPATH")],
+        )
+    )
     subprocess.run(
-        [sys.executable, __file__, url, str(tmp_path)], check=True, timeout=30
+        [sys.executable, __file__, url, str(tmp_path)],
+        env=env,
+        check=True,
+        timeout=30,
     )
     assert all(
         "/_meta_data/0T4DW00" not in path
@@ -82,7 +93,10 @@ def test_gcs_credentials_and_validation(monkeypatch):
     assert not calls
     GCSSnapshots(ROOT, NAME, "dated")
     GCSSnapshots(ROOT, NAME, "dated", anonymous=True)
-    assert calls == [{"anonymous": False}, {"anonymous": True}]
+    assert calls == [
+        {"anonymous": flag, "retry_time_limit": timedelta(seconds=30)}
+        for flag in (False, True)
+    ]
 
 
 def test_gcs_history(tmp_path):

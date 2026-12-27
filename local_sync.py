@@ -1,4 +1,4 @@
-"""Sync local v2 caches or pull hosted snapshots into a local cache."""
+"""Sync local caches, pull hosted snapshots or push to S3 and GCS."""
 
 from __future__ import annotations
 
@@ -29,12 +29,14 @@ from ionbus_parquet_cache.local_snapshots import (
     _store,
     staged_file,
 )
-from ionbus_parquet_cache.object_snapshots import OBJECT_PREFIXES
+from ionbus_parquet_cache.object_push import ObjectPush
+from ionbus_parquet_cache.object_snapshots import OBJECT_PREFIXES, _access
 from ionbus_parquet_cache.remote_sync import (
     RemoteSource,
     hosted,
     prepare_remote,
 )
+from ionbus_parquet_cache.snapshot import is_valid_suffix
 from ionbus_parquet_cache.snapshot_manifest import (
     local_path,
     validate_dataset,
@@ -116,7 +118,7 @@ class _Transfer:
     manifests: list[_Copy]
     latest: str | None
     retention: RetentionPlan | None = None
-    missing_at_source: str | None = None
+    superseded: str | None = None
 
     def apply(self) -> None:
         for item in self.files:
@@ -159,6 +161,16 @@ def _check_replacements(dest: LocalSnapshots, replacements: dict) -> None:
                 )
 
 
+def _skips_snapshot(parents: dict[str, str], tip: str, pinned: str) -> bool:
+    """Follow only selected manifests. A gap in the chain proves nothing."""
+    while tip > pinned:
+        parent = parents.get(tip)
+        if parent is None or parent >= tip:
+            return False
+        tip = parent
+    return tip < pinned
+
+
 def _plan(
     source: LocalSnapshots,
     dest: LocalSnapshots,
@@ -187,7 +199,7 @@ def _plan(
                 f"Destination {dest.name} is newer ({current} > {incoming})"
             )
 
-    missing_at_source = None
+    superseded = None
     if remote is None:
         # Only local sync checks for corrections outside the selection.
         # The newest local manifest can be ahead of an interrupted pointer.
@@ -201,8 +213,9 @@ def _plan(
                         f"Conflicting manifest for {dest.name} at {suffix}"
                     )
             elif suffix == pinned and incoming > suffix:
-                missing_at_source = suffix
+                superseded = suffix
 
+    parents = {}
     files = {}
     manifests = []
     for suffix in ids:
@@ -221,6 +234,12 @@ def _plan(
             manifests.append(
                 _Copy(path, target, path.stat().st_size, get_file_hash(path))
             )
+        if remote and pinned:
+            lineage = manifest.header.get("lineage")
+            if isinstance(lineage, dict):
+                parent = lineage.get("base_snapshot")
+                if isinstance(parent, str) and is_valid_suffix(parent):
+                    parents[suffix] = parent
         if preview:
             print(f"Snapshot {source.name} {suffix}")
             print(snapshot_json.dumps(manifest.header).decode())
@@ -260,12 +279,15 @@ def _plan(
     if replacements:
         _check_replacements(dest, replacements)
     latest = max(current, incoming) if current else incoming
+    if remote and pinned and latest == incoming and incoming > pinned:
+        if _skips_snapshot(parents, incoming, pinned):
+            superseded = pinned
     transfer = _Transfer(
         dest,
         pending,
         manifests,
         latest if latest != pinned else None,
-        missing_at_source=missing_at_source,
+        superseded=superseded,
     )
     if grace_seconds is not None:
         # A forced transfer to a newer destination can fill older gaps,
@@ -320,6 +342,21 @@ def _sources(
     return stores
 
 
+def _source_files(src, include_yaml, include_code):
+    for folder, enabled in (("yaml", include_yaml), ("code", include_code)):
+        if not enabled:
+            continue
+        directory = local_path(src, folder)
+        if directory.is_symlink():
+            raise SyncError(f"Refusing to copy link: {directory}")
+        for path in sorted(directory.rglob("*")):
+            if path.is_symlink():
+                raise SyncError(f"Refusing to copy link: {path}")
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            yield path, path.relative_to(src).as_posix()
+
+
 def _plan_sources(
     src: Path,
     dst: Path,
@@ -329,24 +366,19 @@ def _plan_sources(
     problems: list[str],
 ) -> list[_Copy]:
     extras = []
-    for folder, enabled in (("yaml", include_yaml), ("code", include_code)):
-        if not enabled:
-            continue
-        for path in sorted(local_path(src, folder).rglob("*")):
-            if path.is_symlink():
-                raise SyncError(f"Refusing to copy link: {path}")
-            if not path.is_file() or "__pycache__" in path.parts:
+    for path, relative in _source_files(src, include_yaml, include_code):
+        target = local_path(dst, relative)
+        if _exists(target):
+            if _same_bytes(path, target):
                 continue
-            target = local_path(dst, path.relative_to(src).as_posix())
-            if _exists(target):
-                if _same_bytes(path, target):
-                    continue
-                if not force:
-                    problems.append(f"Different {folder} file: {target}")
-                    continue
-            extras.append(
-                _Copy(path, target, path.stat().st_size, get_file_hash(path))
-            )
+            if not force:
+                problems.append(
+                    f"Different {relative.split('/')[0]} file: {target}"
+                )
+                continue
+        extras.append(
+            _Copy(path, target, path.stat().st_size, get_file_hash(path))
+        )
     return extras
 
 
@@ -369,12 +401,16 @@ def _check_write_paths(root: Path, selected: list[Path]) -> None:
             parent = parent.parent
 
 
-def _target(dst, store, mapping, targets):
+def _target_name(store, mapping):
     name = mapping.get(store.name, store.name)
     validate_dataset(name, store.kind)
     if name.casefold() in _RESERVED:
         raise SyncError(f"Reserved destination name {name}")
-    target = _store(dst, name, store.kind)
+    return name
+
+
+def _target(dst, store, mapping, targets):
+    target = _store(dst, _target_name(store, mapping), store.kind)
     key = str(target.root.resolve()).casefold()
     if key in targets:
         raise SyncError(f"Duplicate destination: {target.root}")
@@ -467,16 +503,13 @@ def sync_local(
     get_client=None,
     filesystem=None,
     anonymous: bool = False,
-) -> list[Path]:
-    """Sync to a local cache and return the selected destination paths.
+) -> list[Path] | list[str]:
+    """Return selected local paths or uploaded S3/GCS object URIs.
 
     Hosted sources require named datasets. Pull only snapshot references,
     without the separate code and YAML directories. Use get_client for HTTPS
     or filesystem/anonymous for S3 or GCS. Dry runs leave the destination untouched.
     """
-    dst = _local_root(destination).resolve()
-    if dst.exists() and not dst.is_dir():
-        raise SyncError("Source and destination must be directories")
     if mode not in ("push", "pull"):
         raise SyncError("Use pull or push")
     if snapshots and all_snapshots:
@@ -489,6 +522,62 @@ def sync_local(
         raise SyncError("--grace-seconds requires --delete")
     if kind not in (None, "dated", "non-dated"):
         raise SyncError("Expected dated or non-dated")
+    if isinstance(destination, str) and destination.startswith(
+        OBJECT_PREFIXES
+    ):
+        if (
+            mode != "push"
+            or hosted(source)
+            or delete
+            or get_client is not None
+            or anonymous
+        ):
+            raise SyncError(
+                "Cloud destinations require a local push without --delete, get_client or anonymous"
+            )
+        src = _local_root(source).resolve(strict=True)
+        if not src.is_dir():
+            raise SyncError("Source must be a directory")
+        mapping = datasets if isinstance(datasets, dict) else {}
+        targets = set()
+        stores = _sources(
+            src, list(datasets) if datasets is not None else None, kind
+        )
+        push = ObjectPush(destination, filesystem, verify=verify, force=force)
+        try:
+            with _access(push.factory.provider, push.root):
+                for store in stores:
+                    if (
+                        store.root.is_symlink()
+                        or store.root.parent.is_symlink()
+                    ):
+                        raise SyncError(
+                            f"Refusing to publish linked dataset: {store.root}"
+                        )
+                    store.check_layout()
+                    name = _target_name(store, mapping)
+                    key = (store.kind, name.casefold())
+                    if key in targets:
+                        raise SyncError(f"Duplicate destination: {name}")
+                    targets.add(key)
+                    ids = (
+                        sorted(set(snapshots))
+                        if snapshots
+                        else [store.latest()]
+                    )
+                    if all_snapshots:
+                        ids = sorted(set(ids).union(store._ids()))
+                    push.dataset(store, name, ids, history=bool(snapshots))
+                for path, relative in _source_files(
+                    src, include_yaml, include_code
+                ):
+                    push.extra(path, relative)
+            return push.finish(dry_run)
+        except (OSError, ValueError) as exc:
+            raise SyncError(f"Cloud push failed: {exc}") from exc
+    dst = _local_root(destination).resolve()
+    if dst.exists() and not dst.is_dir():
+        raise SyncError("Source and destination must be directories")
     if hosted(source):
         if mode != "pull" or delete:
             raise SyncError(
@@ -563,13 +652,13 @@ def _finish(dst, transfers, extras, dry_run):
     _check_write_paths(dst, selected)
     removals = []
     for transfer in transfers:
-        if transfer.missing_at_source:
+        if transfer.superseded:
             _LOG.warning(
-                "%s: destination snapshot %s is absent from the source. "
-                "Advancing to %s may supersede local corrections. "
-                "The source may also have retired this snapshot.",
+                "%s: advancing from destination snapshot %s to %s may "
+                "supersede local corrections. Review the previous "
+                "snapshot before retiring it.",
                 transfer.destination.root,
-                transfer.missing_at_source,
+                transfer.superseded,
                 transfer.latest,
             )
         plan = transfer.retention
@@ -621,7 +710,8 @@ def load_sync_config(path: Path) -> dict:
             raise SyncError(f"Missing or invalid {key}")
         options[option] = (
             root
-            if option == "source" and hosted(root)
+            if hosted(root)
+            and (option == "source" or root.startswith(OBJECT_PREFIXES))
             else path.parent / _local_root(root)
         )
     for key in ("include_yaml", "include_code"):
@@ -658,12 +748,12 @@ def main(argv=None) -> None:
             help="Sync YAML with roots and dataset mappings",
         )
         cmd.add_argument("--datasets", "--dataset", nargs="+")
+        cmd.add_argument(
+            "--kind",
+            choices=("dated", "non-dated"),
+            help="Select one dataset type, bypassing automatic probing",
+        )
         if mode == "pull":
-            cmd.add_argument(
-                "--kind",
-                choices=("dated", "non-dated"),
-                help="Select one dataset type, bypassing automatic probing",
-            )
             cmd.add_argument(
                 "--anonymous",
                 action="store_true",

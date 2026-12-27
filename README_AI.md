@@ -1,7 +1,7 @@
 # IonBus Parquet Cache API reference for coding assistants
 
 Use the public `ionbus_parquet_cache` package. Use local or mounted paths
-for writes. Read and pull HTTP(S), S3 and GCS datasets by explicit alias.
+for updates, then publish with `ionbus-cache sync push` to S3 or GCS. Read and pull HTTP(S), S3 and GCS datasets by explicit alias.
 See [hosted caches](README.md#hosted-caches) and
 [federated catalogs](README.md#federated-catalogs). See the [Quick Start](README.md#quick-start) and
 [local command guide](docs/design/local_reference.md).

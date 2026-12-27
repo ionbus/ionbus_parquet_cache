@@ -74,9 +74,7 @@ def rename_cache(
 
     # Collect metadata files to update (skip trimmed snapshots)
     pkl_files = [
-        p
-        for p in meta_dir.iterdir()
-        if dpd_metadata_suffix(p.name, old_name)
+        p for p in meta_dir.iterdir() if dpd_metadata_suffix(p.name, old_name)
     ]
     if not pkl_files:
         raise FileNotFoundError(
@@ -166,7 +164,12 @@ def main() -> None:
             new_name=args.new_name,
             dry_run=args.dry_run,
         )
-    except (FileNotFoundError, FileExistsError, ValueError, SnapshotPublishError) as e:
+    except (
+        FileNotFoundError,
+        FileExistsError,
+        ValueError,
+        SnapshotPublishError,
+    ) as e:
         logger.error(f"Error: {e}")
         sys.exit(1)
 

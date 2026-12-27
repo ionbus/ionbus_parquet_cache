@@ -1,5 +1,7 @@
 # Ionbus Parquet Dataset System
 
+> **Historical document.** This describes version 1.x. See the [README](README.md) for the current format and commands.
+
 <!-- cSpell: ignore rels QYYYY MYYYY WYYYY -->
 
 <!-- TOC start -->

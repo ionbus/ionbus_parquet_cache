@@ -22,8 +22,10 @@ from ionbus_parquet_cache.http_snapshots import (
 )
 from ionbus_parquet_cache.object_snapshots import (
     OBJECT_PREFIXES,
+    _access,
     cache_path,
     object_filesystem,
+    object_reader,
 )
 from ionbus_parquet_cache.remote_sync import hosted
 from ionbus_parquet_cache.site_catalog import _TABLES, read_catalog
@@ -131,7 +133,11 @@ def _fetch(source, limit, get_client, filesystem, anonymous):
         with path.open("xb") as output:
             if source.startswith(OBJECT_PREFIXES):
                 fs = object_filesystem(source, filesystem, anonymous)
-                with fs.open_input_file(cache_path(source)) as stream:
+                key = cache_path(source)
+                with (
+                    _access(object_reader(source).provider, key),
+                    fs.open_input_file(key) as stream,
+                ):
                     size = stream.size()
                     if size > limit:
                         raise ValidationError("Catalog exceeds size limit")

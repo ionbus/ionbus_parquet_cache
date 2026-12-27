@@ -104,6 +104,7 @@ datasets, from daily market prices and sensor readings to reference tables.
   - [S3](#s3)
   - [Google Cloud Storage](#google-cloud-storage)
   - [Pull hosted snapshots for offline use](#pull-hosted-snapshots-for-offline-use)
+  - [Push snapshots to S3 or GCS](#push-snapshots-to-s3-or-gcs)
 - [Federated Catalogs](#federated-catalogs)
   - [Search site catalogs offline](#search-site-catalogs-offline)
   - [Optional aliases and authentication](#optional-aliases-and-authentication)
@@ -163,11 +164,12 @@ df = registry.read_data(
 > [!WARNING]
 > **Pandas date comparisons can silently return no matches.** ISO strings
 > work for `start_date` and `end_date` above. In the returned DataFrame,
-> pandas 2+ defaults to Arrow dates. For those columns, use
-> `df[df["Date"] == datetime.date(2024, 1, 3)]` after `import datetime`.
-> If you compare with `pd.Timestamp`, pass `date_mode="datetime"` to
-> `read_data()`. See [Pandas calendar dates](#pandas-calendar-dates) for
-> details and how to set the default for all reads.
+> pandas 2+ defaults to Arrow dates. Comparing them with a string or
+> `pd.Timestamp` can return an empty DataFrame even when the day is present.
+> Use `df[df["Date"] == datetime.date(2024, 1, 3)]` after `import datetime`.
+> To use `pd.Timestamp` instead, pass `date_mode="datetime"` to `read_data()`
+> or set `IBU_PARQUET_DATE_MODE=datetime` for all reads. This is the default
+> on pandas 1.x. See [Pandas calendar dates](#pandas-calendar-dates).
 
 ### Creating and updating datasets
 
@@ -341,6 +343,13 @@ df = lf.collect()
 ```
 
 ### Pandas calendar dates
+
+A dataset date represents a calendar day. January 3 has no time of day
+or time zone. On pandas 2 and newer we default to Arrow dates to preserve
+that meaning and support `.dt` operations. Use Python `datetime.date` values
+for comparisons. If your workflow relies on pandas timestamps for joins,
+comparisons or resampling, choose `datetime` for timezone-free midnight
+timestamps.
 
 `read_data(date_mode=None)` checks
 `IBU_PARQUET_DATE_MODE` on every read. An explicit argument takes priority.
@@ -1929,7 +1938,7 @@ or GCS to `add_cache` using the same options as the readers below. A lookup trie
 the dated path first. If a missing object returns 403, specify the type
 as shown for `calendar` to avoid probing the dated path.
 
-Hosted datasets are read-only. Normal reads stay pinned until `refresh()`
+Hosted dataset objects are read-only. Publish through [sync push](#push-snapshots-to-s3-or-gcs). Normal reads stay pinned until `refresh()`
 or `registry.refresh_all()`. An explicit snapshot bypasses `latest` and
 leaves the pin unchanged. Discovery and summary across caches remain local.
 
@@ -1973,6 +1982,28 @@ calendar = S3Snapshots("s3://example-bucket/market", "calendar", "non-dated")
 table = calendar.dataset(calendar.open()).to_table()
 ```
 
+For Amazon S3 the default client uses `AWS_REGION` or `AWS_DEFAULT_REGION`.
+If neither is set, it attempts to discover the bucket region. If discovery
+fails, it falls back to the SDK default. Set `AWS_REGION` explicitly if you
+get HTTP 301. For an S3-compatible service, supply the endpoint and region
+on a PyArrow filesystem. A supplied filesystem bypasses region discovery.
+This example uses [Cloudflare R2](https://developers.cloudflare.com/r2/api/s3/api/)
+with credentials configured through the AWS SDK.
+
+```python
+from pyarrow import fs
+from ionbus_parquet_cache import CacheRegistry
+
+r2 = fs.S3FileSystem(
+    endpoint_override="<ACCOUNT_ID>.r2.cloudflarestorage.com",
+    scheme="https",
+    region="auto",
+)
+registry = CacheRegistry()
+registry.add_cache("r2", "s3://example-bucket/market", filesystem=r2)
+r2_frame = registry.read_data("r2:Daily_prices")
+```
+
 Ordinary reads use object metadata and byte-range requests without
 listing the bucket. A 403 can mean either denied access or a missing
 object when listing is unavailable. Supply a known ID with
@@ -1985,7 +2016,10 @@ dataset's `_meta_data/` prefix. It leaves the pointer unchanged.
 Use a PyArrow build with `pyarrow.fs.GcsFileSystem`. The reader uses
 Google Application Default Credentials. Pass `anonymous=True` for a
 public bucket or `filesystem=` for a configured PyArrow filesystem.
-No separate `gcsfs` installation is needed for these reads or pulls.
+For local development, `gcloud auth application-default login` sets up
+credentials. The default GCS client uses a 30-second retry budget. A
+request can take longer while an attempt finishes. You can supply a client
+with its own retry policy. No separate `gcsfs` installation is needed.
 
 ```python
 from ionbus_parquet_cache.gcs_snapshots import GCSSnapshots
@@ -2012,9 +2046,10 @@ Name the datasets with `--dataset` or a [sync YAML mapping](docs/design/local_re
 By default a hosted pull fetches only the latest manifest and any missing
 files it references. Use `--snapshot 0T4DW00` to select a specific ID.
 Neither requires listing. The pull checks matching IDs for conflicts
-within the selection and keeps older local snapshots. It skips unselected
-upstream manifests, so it cannot warn about local corrections in those
-snapshots. Keep independent edits in a separate dataset.
+within the selection and keeps older local snapshots. If the selected manifests show that the incoming
+history skips the current local snapshot, sync warns and continues.
+A pull never fetches extra manifests to check ancestry. Gaps in the history
+can hide local corrections, so keep independent edits in a separate dataset.
 
 S3 and GCS support `--all-snapshots` with listing permission and
 `--anonymous` for public buckets. For a custom endpoint, pass a configured
@@ -2030,8 +2065,48 @@ A dry run reads metadata and provenance and skips data downloads unless
 you request verification.
 
 Hosted pulls include the snapshot's embedded metadata and referenced
-files. Separate `yaml/` and `code/` directories, push and `--delete` remain
-local-only.
+files. Pulls omit separate `yaml/` and `code/` directories.
+
+### Push snapshots to S3 or GCS
+
+Create and update datasets locally, then publish to an existing bucket.
+Use one writer per destination dataset. Start with a dry run and review
+the paths, especially before sharing a cache publicly.
+
+```bash
+ionbus-cache sync push /data/market s3://example-bucket/market --dataset Daily_prices --dry-run
+ionbus-cache sync push /data/market s3://example-bucket/market --dataset Daily_prices
+ionbus-cache sync push /data/market gs://example-bucket/market --dataset Daily_prices
+```
+
+The default selection is the current snapshot of each local dataset.
+Use `--dataset` to select names, `--snapshot ID` for a retained version,
+or `--all-snapshots` for history. An older ID never moves `latest`
+backward. The same [sync YAML](#ionbus-cache-sync) supports renaming.
+**Push includes cache-wide `yaml/` and `code/` directories by default**,
+even with `--dataset`. Use `--no-yaml --no-code` to omit them. Embedded
+configuration and referenced provenance still travel with the snapshot.
+
+Give the publisher permissions to read, list and write the destination
+prefix. Initial setup checks for legacy layouts, and repairs can check
+other retained manifests. Readers of current snapshots still need no
+listing access. HTTP(S) is read-only and cloud pushes reject `--delete`.
+
+Sync checks for conflicts before uploading, then writes data and provenance,
+manifests and finally each dataset's `latest`. Publication is per dataset.
+If a transfer stops, retry it with the same selection. Matching immutable
+files with the same size are reused. Use `--verify` to check their contents,
+which requires downloading them. A conflicting manifest always stops sync.
+Review any mismatch before using `--force` to repair a file.
+
+For a custom S3 endpoint, pass the [configured filesystem](#s3) directly.
+
+```python
+from ionbus_parquet_cache.local_sync import sync_local
+
+sync_local("/data/market", "s3://example-bucket/market", mode="push",
+           datasets=["Daily_prices"], filesystem=r2, dry_run=True)
+```
 
 ## Federated Catalogs
 

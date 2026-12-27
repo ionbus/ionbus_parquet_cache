@@ -3,11 +3,11 @@
 **Version 2 is a clean format break.** Each site publishes one DuckDB
 catalog. Each dataset has a mandatory `latest` file and one immutable
 Parquet manifest per snapshot. Version 2 supports HTTP(S), S3 and GCS reads
-and pulls. Writers publish to local or mounted directories. Direct
-uploads to object storage remain future work.
+and pulls. Writers update local or mounted directories and publish to S3
+or GCS with [sync push](README.md#push-snapshots-to-s3-or-gcs).
 
-This document describes the 2.0 design. Command names and YAML options
-are proposed interfaces. See the [implementation plan](#implementation-plan).
+This document describes the 2.0 design and [implementation plan](#implementation-plan).
+See the [CLI guide](README.md#cli-tools) for current commands and YAML examples.
 
 | Release | Cache layout | Compatibility |
 | --- | --- | --- |
@@ -297,7 +297,7 @@ individual datasets advance independently.
 
 Keep site and cache as separate fields in the catalog. Give each registered
 cache a single alias in the user's registry. For example, a user could write
-`site_a_market_data_cache:Daily_prices`. The proposed lookup is equivalent to
+`site_a_market_data_cache:Daily_prices`. This lookup is equivalent to
 the existing Python call once the cache is registered.
 
 ```python
@@ -831,8 +831,9 @@ HTTP(S) access and pulls require no web server write API.
    its listed datasets from the catalog. Report when no inventory exists.
 2. Pin the requested ID or resolve `latest` once per dataset. Fetch the
    complete manifest. Skip upstream manifests outside the selection, even
-   when the destination points to an older ID. Hosted pulls therefore omit
-   the local sync warning about superseded corrections.
+   when the destination points to an older ID. Warn if the selected manifests show
+   that the incoming lineage skips the current local snapshot. Incomplete
+   history alone does not trigger a warning.
    A current or explicit snapshot pull needs no directory
    listing. For a full-history pull, list the retained manifests.
 3. Stage all referenced data files, provenance and artifacts locally.
@@ -856,7 +857,7 @@ import pattern in [gcs_utils.py](gcs_utils.py) for all remote backends.
 | Backend | Installation and loading |
 | --- | --- |
 | Local files and offline catalog search | Base installation only. |
-| GCS | Use PyArrow’s native `GcsFileSystem` for reads, catalog refresh and pulls. Keep `gcsfs` optional for legacy tooling. |
+| GCS | Use PyArrow’s native `GcsFileSystem` for reads, catalog refresh, pulls and pushes. Keep `gcsfs` optional for legacy tooling. |
 | HTTP and HTTPS | Declare `fsspec` and `aiohttp` explicitly in the combined extra so both package managers see them. |
 | S3 | Use the existing PyArrow installation when it exposes `S3FileSystem`. No required `boto3` or `s3fs`. If [S3 support was disabled at build time](https://arrow.apache.org/docs/developers/python/building.html), explain how to select an S3-enabled build on first use. |
 
@@ -988,7 +989,7 @@ remote clients.
 ### Remote storage and federation
 
 5. **Implement remote backends.** Rebuild GCS support on the same storage
-   interface for reads and pulls. Use fixtures and
+   interface for reads, pulls and pushes. Use fixtures and
    simulated failures while live GCS access is unavailable. Track live GCS
    verification separately. Exercise HTTP(S) and S3 reads and pulls early
    against ionbus.info and an S3-compatible test bucket. Test authentication,

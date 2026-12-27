@@ -61,9 +61,21 @@ def test_s3_access_options(monkeypatch):
         return fs.LocalFileSystem()
 
     monkeypatch.setattr(fs, "S3FileSystem", factory, raising=False)
+    for key in (
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "AWS_ENDPOINT_URL",
+        "AWS_ENDPOINT_URL_S3",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(
+        fs, "resolve_s3_region", lambda bucket: "us-west-2", raising=False
+    )
     S3Snapshots("s3://market", NAME, "dated")
     store = S3Snapshots("s3://market", NAME, "dated", anonymous=True)
-    assert calls == [{"anonymous": False}, {"anonymous": True}]
+    assert calls == [
+        {"anonymous": flag, "region": "us-west-2"} for flag in (False, True)
+    ]
     with pytest.raises(ValidationError, match="supplied filesystem"):
         S3Snapshots(
             "s3://market",

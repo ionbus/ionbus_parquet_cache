@@ -1,5 +1,7 @@
 # ionbus_parquet_cache Architecture Guide
 
+> **Historical document.** This describes version 1.x. See the [README](README.md) for the current format and commands.
+
 This document explains the class structure and provides a roadmap for understanding the codebase.
 
 ## Package Overview

@@ -6,6 +6,9 @@ Install the release tools with
 Maintain dependencies, package files and Conda settings in
 `pyproject.toml`. IonBus Build generates the recipe and `_version.py`.
 
+Include `fsspec` and `aiohttp` in the test environment so the HTTP tests
+run. Use `python -m pytest tests -q -rs` to review any skips.
+
 Run the tests and commit your changes. From the repository root, preview
 the files, recipe and release plan.
 

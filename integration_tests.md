@@ -1,5 +1,7 @@
 # Integration Tests Plan
 
+> **Historical document.** This describes version 1.x. See the [README](README.md) for the current format and commands.
+
 ## Data Sources
 
 ### 1. Futures Daily Data (Real Data)

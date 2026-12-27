@@ -197,6 +197,53 @@ def test_s3_no_listing(object_server, tmp_path):
         )
 
 
+@pytest.mark.parametrize(
+    "extra_update,all_snapshots,warn",
+    [(False, False, True), (True, False, False), (True, True, True)],
+)
+def test_hosted_pull_warns_only_for_proven_divergence(
+    tmp_path, monkeypatch, caplog, extra_update, all_snapshots, warn
+):
+    from ionbus_parquet_cache import local_restore
+    from ionbus_parquet_cache.local_snapshots import _store
+
+    build_reference_cache(tmp_path / "bucket")
+    client = fs.SubTreeFileSystem(str(tmp_path), fs.LocalFileSystem())
+    dest = tmp_path / "copy"
+    url = "s3://bucket/market"
+    sync_local(
+        url, dest, datasets=[NAME], filesystem=client, all_snapshots=True
+    )
+    local = _store(dest, NAME, "dated")
+    source = _store(tmp_path / "bucket" / "market", NAME, "dated")
+    ids = iter(["0T4DW02", "0T4DW03", "0T4DW04"])
+    monkeypatch.setattr(
+        local_restore, "generate_snapshot_suffix", lambda: next(ids)
+    )
+    for store in (local, source):
+        local_restore.republish(store, "rollback", snapshot=FIRST, apply=True)
+    # Only 03 proves the source skipped 02. A latest-only pull of 04
+    # must never fetch 03 to fill in the missing history.
+    if extra_update:
+        local_restore.republish(
+            source, "rollback", snapshot=FIRST, apply=True
+        )
+    tip = source.latest()
+    for preview in (True, False):
+        caplog.clear()
+        sync_local(
+            url,
+            dest,
+            datasets=[NAME],
+            filesystem=client,
+            all_snapshots=all_snapshots,
+            dry_run=preview,
+        )
+        assert ("local corrections" in caplog.text) == warn
+        assert local.latest() == ("0T4DW02" if preview else tip)
+        assert local.open("0T4DW02").header["suffix"] == "0T4DW02"
+
+
 def test_remote_rollback_protection(web, tmp_path):
     url, root, requests, errors = web
     dest = tmp_path / "copy"

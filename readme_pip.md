@@ -20,7 +20,7 @@ python -m pip install ionbus-parquet-cache
 For HTTP and HTTPS reads and pulls, use
 `python -m pip install "ionbus-parquet-cache[all]"`.
 S3 and Google Cloud Storage use PyArrow builds with the corresponding
-native clients. Writes require a local or mounted directory.
+native clients. Update locally and publish to either service with `ionbus-cache sync push`.
 
 ## Read an existing cache
 

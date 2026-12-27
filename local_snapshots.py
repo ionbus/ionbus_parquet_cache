@@ -182,7 +182,9 @@ class LocalSnapshots(SnapshotReader):
 
 def _local_root(cache_dir: str | Path) -> Path:
     if str(cache_dir).lower().startswith(("gs:", "s3:", "http:", "https:")):
-        raise ValidationError("This operation requires a local cache directory")
+        raise ValidationError(
+            "This operation requires a local cache directory"
+        )
     return Path(cache_dir)
 
 

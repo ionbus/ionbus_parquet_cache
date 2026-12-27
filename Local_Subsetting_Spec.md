@@ -1,5 +1,7 @@
 # Local Subsetting Of Remote Datasets
 
+> **Historical document.** This describes version 1.x. See the [README](README.md) for the current format and commands.
+
 Status: implemented for the initial DPD-only version.
 
 This document describes the DPD-only command/API for creating a local,

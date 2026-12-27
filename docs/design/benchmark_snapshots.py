@@ -43,7 +43,10 @@ def encode(value):
     if type(value) in TYPES:
         return {TAG: type(value).__name__, **vars(value)}
     if isinstance(value, pa.Schema):
-        return {TAG: "schema", "ipc": base64.b64encode(value.serialize()).decode()}
+        return {
+            TAG: "schema",
+            "ipc": base64.b64encode(value.serialize()).decode(),
+        }
     if type(value) in (dt.date, dt.datetime, Decimal):
         return {TAG: type(value).__name__, "value": str(value)}
     if isinstance(value, Path):
@@ -58,7 +61,9 @@ def decode(obj):
     if tag is None:
         return obj
     if tag == "schema":
-        return pa.ipc.read_schema(pa.BufferReader(base64.b64decode(obj["ipc"])))
+        return pa.ipc.read_schema(
+            pa.BufferReader(base64.b64decode(obj["ipc"]))
+        )
     for cls in TYPES:
         if cls.__name__ == tag:
             return cls(**obj)
@@ -73,7 +78,11 @@ def decode(obj):
 
 def dumps(obj):
     return json.dumps(
-        obj, default=encode, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        obj,
+        default=encode,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
     ).encode()
 
 
@@ -115,8 +124,14 @@ def example(n):
         )
     schema = pa.schema(
         [
-            pa.field("time", pa.timestamp("ns", tz="America/New_York"), nullable=False),
-            pa.field("price", pa.decimal128(18, 6), metadata={b"units": b"USD"}),
+            pa.field(
+                "time",
+                pa.timestamp("ns", tz="America/New_York"),
+                nullable=False,
+            ),
+            pa.field(
+                "price", pa.decimal128(18, 6), metadata={b"units": b"USD"}
+            ),
             pa.field("ticker", pa.dictionary(pa.int32(), pa.string())),
             pa.field("levels", pa.list_(pa.struct([("size", pa.int64())]))),
             *[pa.field(f"factor_{i}", pa.float64()) for i in range(36)],
@@ -133,7 +148,11 @@ def example(n):
             "date_col": "Date",
             "date_partition": "day",
             "num_instrument_buckets": 10,
-            "annotations": {"currency": "€", "checked": True, "optional": None},
+            "annotations": {
+                "currency": "€",
+                "checked": True,
+                "optional": None,
+            },
             "source_init_args": {
                 "rate": Decimal("1.250"),
                 "path": Path("data/input"),
@@ -227,7 +246,9 @@ def run(root):
             path = root / (fmt + (".parquet" if fmt == "parquet" else ".gz"))
             write(path, obj, fmt)
             check(obj, read(path, fmt))
-            w, wp = measure(lambda path=path, obj=obj, fmt=fmt: write(path, obj, fmt))
+            w, wp = measure(
+                lambda path=path, obj=obj, fmt=fmt: write(path, obj, fmt)
+            )
             r, rp = measure(lambda path=path, fmt=fmt: read(path, fmt))
             out.writerow([n, fmt, path.stat().st_size, w, r, wp, rp])
             sys.stdout.flush()
@@ -244,7 +265,10 @@ def verify_updates(root):
         "annotations": {"source": "test"},
         "column_descriptions": {"value": "Closing price"},
     }
-    provenance = {"date": first, "params": [Decimal("0.50"), b"\x00\xff", None]}
+    provenance = {
+        "date": first,
+        "params": [Decimal("0.50"), b"\x00\xff", None],
+    }
 
     class Source(DataSource):
         def available_dates(self):
@@ -268,12 +292,16 @@ def verify_updates(root):
     )
     source = Source(d)
     for start, end in ((first, dt.date(2024, 1, 2)), (last, last)):
-        suffix = d.update(source, start_date=start, end_date=end, yaml_config=info)
+        suffix = d.update(
+            source, start_date=start, end_date=end, yaml_config=info
+        )
         obj = d._load_metadata_for_snapshot(suffix)
         original = d._build_dataset_from_metadata(obj, suffix).to_table()
         assert original.num_rows == end.day
         for fmt in ("json9", "parquet"):
-            path = root / ("test.json.gz" if fmt == "json9" else "test.parquet")
+            path = root / (
+                "test.json.gz" if fmt == "json9" else "test.parquet"
+            )
             write(path, obj, fmt)
             copy = read(path, fmt)
             check(obj, copy)
@@ -297,7 +325,8 @@ def verify_updates(root):
     ):
         check(payload, loads(gzip.decompress(gzip.compress(dumps(payload)))))
     print(
-        "DPD updates, table equality, NPD info and provenance passed", file=sys.stderr
+        "DPD updates, table equality, NPD info and provenance passed",
+        file=sys.stderr,
     )
 
     for name, value in [

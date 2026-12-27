@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from urllib.parse import unquote, urlsplit
 
 import pyarrow as pa
@@ -53,7 +55,25 @@ def cache_path(url: str) -> str:
 def _access(provider: str, path: str):
     try:
         yield
+    except FileNotFoundError:
+        raise
     except OSError as exc:
+        if provider == "S3" and re.search(
+            r"\b301\b|PermanentRedirect", str(exc)
+        ):
+            raise OSError(
+                f"S3 redirected {path}. Set AWS_REGION to the bucket region "
+                "or supply a filesystem configured for that endpoint."
+            ) from exc
+        if provider == "GCS" and re.search(
+            r"token|credential|unauthenticated|\b401\b",
+            str(exc),
+            re.IGNORECASE,
+        ):
+            raise PermissionError(
+                "Google authentication failed. Run gcloud auth application-default "
+                "login or use anonymous=True for public reads."
+            ) from exc
         if isinstance(exc, PermissionError) or re.search(
             r"access_?denied|permission_?denied|\b403\b",
             str(exc),
@@ -84,7 +104,26 @@ def object_filesystem(url, filesystem, anonymous):
             raise ConfigurationError(
                 f"Install a PyArrow build with {object_reader(url).provider} support"
             ) from exc
-        filesystem = factory(anonymous=anonymous)
+        options = {"anonymous": anonymous}
+        if url.startswith("gs://"):
+            options["retry_time_limit"] = timedelta(seconds=30)
+        else:
+            region = os.getenv("AWS_REGION") or os.getenv(
+                "AWS_DEFAULT_REGION"
+            )
+            if not region and not (
+                os.getenv("AWS_ENDPOINT_URL")
+                or os.getenv("AWS_ENDPOINT_URL_S3")
+            ):
+                try:
+                    region = fs.resolve_s3_region(urlsplit(url).netloc)
+                except (AttributeError, OSError, ValueError):
+                    # Restricted buckets can deny region discovery.
+                    pass
+            if region:
+                options["region"] = region
+        with _access(object_reader(url).provider, cache_path(url)):
+            filesystem = factory(**options)
     return filesystem
 
 
