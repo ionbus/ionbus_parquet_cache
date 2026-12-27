@@ -1,5 +1,9 @@
 """Cloud publishing with a private bucket backed by a temporary filesystem."""
 
+from contextlib import contextmanager
+from dataclasses import replace
+from types import SimpleNamespace
+
 import pytest
 from pyarrow import fs
 
@@ -30,7 +34,7 @@ def bucket(request, tmp_path):
 
 def test_push_and_pull(bucket, tmp_path, monkeypatch):
     src, url, client, root = bucket
-    options = dict(mode="push", filesystem=client)
+    options = {"mode": "push", "filesystem": client}
     preview = sync_local(src, url, dry_run=True, **options)
     assert not root.exists()
     assert preview == sync_local(src, url, **options)
@@ -56,7 +60,7 @@ def test_push_and_pull(bucket, tmp_path, monkeypatch):
 
 def test_push_interrupted_and_retry(bucket, monkeypatch):
     src, url, client, root = bucket
-    options = dict(mode="push", filesystem=client, datasets=[NAME])
+    options = {"mode": "push", "filesystem": client, "datasets": [NAME]}
     sync_local(src, url, snapshots=[FIRST], **options)
     upload = object_push._upload
 
@@ -80,7 +84,7 @@ def test_push_interrupted_and_retry(bucket, monkeypatch):
 
 def test_push_preflight_conflict_and_verify(bucket):
     src, url, client, root = bucket
-    options = dict(mode="push", filesystem=client)
+    options = {"mode": "push", "filesystem": client}
     sync_local(src, url, datasets=[NAME], **options)
     part = root / NAME / "Date=2024-01-03" / f"{LAST}.parquet"
     original = part.read_bytes()
@@ -145,9 +149,11 @@ def test_cloud_errors():
         ),
         ("S3", "HTTP status 301", "AWS_REGION"),
     ]:
-        with pytest.raises(OSError, match=expected):
-            with object_snapshots._access(provider, "bucket/key"):
-                raise OSError(message)
+        with (
+            pytest.raises(OSError, match=expected),
+            object_snapshots._access(provider, "bucket/key"),
+        ):
+            raise OSError(message)
 
 
 def test_region_settings(monkeypatch):
@@ -182,7 +188,7 @@ def test_region_settings(monkeypatch):
 
 def test_retry_after_manifest_before_first_pointer(bucket, monkeypatch):
     src, url, client, root = bucket
-    options = dict(mode="push", filesystem=client, datasets=[NAME])
+    options = {"mode": "push", "filesystem": client, "datasets": [NAME]}
     original = object_push._upload
 
     def interrupt(client, item, verify):
@@ -217,6 +223,7 @@ def test_push_rejects_corrupt_upload_before_manifest(bucket, monkeypatch):
             filesystem=client,
             verify=True,
         )
+    assert not list((root / NAME).rglob("*.parquet*"))
     assert not (root / NAME / "_meta_data").exists()
     assert not (root / NAME / "latest").exists()
 
@@ -237,3 +244,99 @@ def test_push_options(bucket):
         with pytest.raises(SyncError):
             sync_local(src, url, filesystem=client, **opts)
     assert not root.exists()
+
+
+@pytest.mark.parametrize(
+    "failure", ["changed", "interrupt", "manifest", "pointer"]
+)
+def test_retry_after_stream_failure(bucket, monkeypatch, failure):
+    src, url, client, root = bucket
+    opts = {"mode": "push", "datasets": [NAME], "filesystem": client}
+    sync_local(src, url, snapshots=[FIRST], **opts)
+    local = src / NAME
+    remote = root / NAME
+    part = f"Date=2024-01-03/{LAST}.parquet"
+    manifest = f"_meta_data/{LAST}.parquet"
+    target = {"manifest": manifest, "pointer": "latest"}.get(failure, part)
+    original = object_push._upload
+
+    def fail_during_upload(client, item, verify):
+        if not item.key.endswith("/" + target):
+            return original(client, item, verify)
+        if failure == "changed":
+            # Preflight passed. The source changed before streaming.
+            changed = src / "changed"
+            changed.write_bytes(b"x" * item.size)
+            return original(client, replace(item, source=changed), verify)
+
+        class InterruptedClient:
+            def __getattr__(self, key):
+                return getattr(client, key)
+
+            @contextmanager
+            def open_output_stream(self, key, **kwargs):
+                with client.open_output_stream(key, **kwargs) as stream:
+
+                    def interrupt(data):
+                        stream.write(data[: len(data) // 2])
+                        raise KeyboardInterrupt()
+
+                    yield SimpleNamespace(write=interrupt)
+
+        original(InterruptedClient(), item, verify)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(object_push, "_upload", fail_during_upload)
+        with pytest.raises(
+            SyncError if failure == "changed" else KeyboardInterrupt
+        ):
+            sync_local(src, url, **opts)
+    assert (remote / "latest").read_text() == FIRST
+    assert not list(remote.rglob("*.upload-*"))
+    if target != "latest":
+        assert not (remote / target).exists()
+    sync_local(src, url, **opts)
+    assert (remote / "latest").read_text() == LAST
+    for key in [part, manifest]:
+        assert (remote / key).read_bytes() == (local / key).read_bytes()
+
+
+def test_failed_cleanup_does_not_mask_upload_error(bucket, caplog):
+    src, _, client, root = bucket
+
+    class DenyDelete:
+        def __getattr__(self, attr):
+            return getattr(client, attr)
+
+        def delete_file(self, key):
+            raise PermissionError("delete denied")
+
+    key = "bucket/cache/prices.parquet"
+    source = src / NAME / "latest"
+    item = object_push._Upload(key, source, source.stat().st_size, "wrong")
+    with pytest.raises(SyncError, match="Source changed"):
+        object_push._upload(DenyDelete(), item, False)
+    assert not (root / "prices.parquet").exists()
+    (leftover,) = root.iterdir()
+    assert leftover.name in caplog.text
+    assert "delete denied" in caplog.text
+
+
+def test_push_preflight_lists_once_without_per_file_checks(bucket):
+    src, url, client, _ = bucket
+    opts = {"mode": "push", "datasets": [NAME]}
+    sync_local(src, url, filesystem=client, **opts)
+    requests = []
+
+    class CountingClient:
+        def __getattr__(self, attr):
+            return getattr(client, attr)
+
+        def get_file_info(self, value):
+            requests.append(value)
+            return client.get_file_info(value)
+
+    assert sync_local(src, url, filesystem=CountingClient(), **opts) == []
+    (selector,) = requests
+    assert selector.base_dir == f"bucket/cache/{NAME}"
+    assert selector.recursive

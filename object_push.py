@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from uuid import uuid4
 
 from ionbus_utils.file_utils import get_file_hash
 from pyarrow import fs
 
-from ionbus_parquet_cache.exceptions import SnapshotNotFoundError, SyncError
+from ionbus_parquet_cache.exceptions import SyncError
 from ionbus_parquet_cache.layout_guard import _version
 from ionbus_parquet_cache.object_snapshots import (
     _access,
@@ -49,10 +50,26 @@ def _size(client, key):
 
 
 def _upload(client, item, verify):
+    # Closing a failed Arrow stream can commit partial bytes. The final key
+    # must only ever receive a complete object, even when replacing latest.
+    staged = replace(item, key=f"{item.key}.upload-{uuid4().hex}")
+    try:
+        _write_staged(client, staged, verify)
+        client.copy_file(staged.key, item.key)
+    finally:
+        try:
+            client.delete_file(staged.key)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            _LOG.warning(
+                "Could not remove temporary object %s: %s", staged.key, exc
+            )
+
+
+def _write_staged(client, item, verify):
     # Object stores infer directories from keys.
-    base = (
-        client.base_fs if isinstance(client, fs.SubTreeFileSystem) else client
-    )
+    base = getattr(client, "base_fs", client)
     if isinstance(base, fs.LocalFileSystem):
         client.create_dir(item.key.rsplit("/", 1)[0], recursive=True)
     with client.open_output_stream(item.key, compression=None) as output:
@@ -75,40 +92,34 @@ def _upload(client, item, verify):
         raise SyncError(f"Upload verification failed: {item.key}")
 
 
-def _tip(reader):
-    try:
-        return reader.latest(), None
-    except SnapshotNotFoundError:
-        newest = None
-        # Distinguish a new prefix from v1 or an interrupted first publication.
-        folders = ["_meta_data"]
-        if reader.kind == "non-dated":
-            folders.append("")
-        for folder in folders:
-            prefix = f"{reader.root}/{folder}" if folder else reader.root
-            for entry in reader.filesystem.get_file_info(
-                fs.FileSelector(prefix, allow_not_found=True)
-            ):
-                parts = (
-                    (folder, entry.base_name)
-                    if folder
-                    else (entry.base_name,)
-                )
-                version = _version(
-                    reader.name, parts, reader.kind == "non-dated"
-                )
-                if version == 2 and folder and entry.is_file:
-                    suffix = entry.base_name.removesuffix(".parquet")
-                    if len(suffix) != 7:
-                        raise SyncError(
-                            f"Unrecognized manifest: {entry.path}"
-                        )
-                    newest = max(newest or suffix, suffix)
-                if version == 1:
-                    raise SyncError(
-                        f"Convert 1.x dataset {reader.root} first"
-                    )
-        return None, newest
+def _inventory(reader):
+    """List a dataset once for size checks, layout detection and repair."""
+    sizes = {}
+    ids = set()
+    selector = fs.FileSelector(
+        reader.root, recursive=True, allow_not_found=True
+    )
+    for entry in reader.filesystem.get_file_info(selector):
+        parts = tuple(entry.path.removeprefix(reader.root + "/").split("/"))
+        version = _version(reader.name, parts, reader.kind == "non-dated")
+        if version == 1:
+            raise SyncError(f"Convert 1.x dataset {reader.root} first")
+        if not entry.is_file:
+            sizes[entry.path] = None
+            continue
+        sizes[entry.path] = entry.size
+        if version == 2 and parts[0] == "_meta_data":
+            suffix = entry.base_name.removesuffix(".parquet")
+            if len(suffix) != 7:
+                raise SyncError(f"Unrecognized manifest: {entry.path}")
+            ids.add(suffix)
+    return sizes, ids
+
+
+def _listed_size(sizes, key):
+    if key in sizes and sizes[key] is None:
+        raise SyncError(f"Expected an object at {key}")
+    return sizes.get(key)
 
 
 class ObjectPush:
@@ -143,14 +154,15 @@ class ObjectPush:
         reader = self.factory(
             self.url, name, source.kind, filesystem=self.client
         )
-        pinned, newest = _tip(reader)
+        sizes, retained = _inventory(reader)
+        pinned = reader.latest() if reader._path("latest") in sizes else None
+        newest = max(retained, default=None)
         incoming = max(ids)
-        if pinned is None:
-            if newest and newest > incoming:
-                raise SyncError(
-                    f"Missing latest at {reader.root}. Retry with {newest} or newer"
-                )
-        elif pinned > incoming and not (history or self.force):
+        if newest and newest > incoming and pinned != newest:
+            raise SyncError(
+                f"Missing latest or stale pointer at {reader.root}. Retry with {newest} or newer"
+            )
+        if pinned and pinned > incoming and not (history or self.force):
             raise SyncError(
                 f"Destination {name} is newer ({pinned} > {incoming})"
             )
@@ -180,11 +192,11 @@ class ObjectPush:
             item = _Upload(
                 key, path, path.stat().st_size, get_file_hash(path)
             )
-            if _size(self.client, key) is None:
+            if _listed_size(sizes, key) is None:
                 self.manifests.append(item)
             elif _digest(self.client, key) != item.checksum:
                 raise SyncError(
-                    f"Conflicting manifest for {name} at {suffix}"
+                    f"Conflicting manifest for {name} at {suffix}: {key}"
                 )
             for ref in manifest.references():
                 relative = ref["path"]
@@ -200,7 +212,7 @@ class ObjectPush:
                     )
         repairs = {}
         for relative, item in refs.items():
-            size = _size(self.client, item.key)
+            size = _listed_size(sizes, item.key)
             if (
                 not item.source.is_file()
                 or item.source.stat().st_size != item.size
@@ -224,7 +236,7 @@ class ObjectPush:
                 repairs[relative] = item
             self.files[item.key] = item
         if repairs:
-            for suffix in reader._ids():
+            for suffix in retained:
                 for ref in reader.open(suffix).references():
                     item = repairs.get(ref["path"])
                     if item and (item.size, item.checksum) != (

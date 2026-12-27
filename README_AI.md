@@ -91,7 +91,8 @@ with duckdb.connect() as con:
   `IBU_PARQUET_CATALOG` to a local DuckDB file. Refresh site listings with
   `ionbus-cache catalog refresh SOURCE`, then use `registry.search("prices")`.
   Use the returned alias in `registry.pyarrow_dataset("example_market:Daily_prices")`.
-  Catalog refresh and dataset refresh are independent.
+  Catalog refresh and dataset refresh are independent. If a large catalog
+  refresh holds the DuckDB write lock, retry searches after it finishes.
 - Use `registry.pull("example_market:Daily_prices", "/data/copy")`
   for offline use. Hosted pulls require named datasets and fetch only
   snapshot references. Latest and explicit ID reads require no listing.
@@ -124,8 +125,11 @@ Use `--snapshot ID` or `--all-snapshots` for history. Local sync and
 [cloud pushes](README.md#push-snapshots-to-s3-or-gcs) include cache-wide
 YAML and code unless excluded with `--no-yaml` or `--no-code`. Hosted
 pulls omit those directories. Use `--verify` to checksum existing files.
-Investigate conflicts before considering `--force`. Cloud pushes publish
-`latest` last. HTTP(S) is read-only.
+Investigate conflicts before considering `--force`. Cloud pushes list the dataset prefix, stage uploads under unique keys
+and publish `latest` last. Allow server-side copies and deletion of temporary
+objects. After pushing new or relisted datasets, upload the site catalog
+separately. Routine snapshot changes need no catalog update. HTTP(S) is
+read-only.
 
 ## Extend the package
 

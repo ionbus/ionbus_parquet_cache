@@ -2155,17 +2155,31 @@ backward. The same [sync YAML](#ionbus-cache-sync) supports renaming.
 even with `--dataset`. Use `--no-yaml --no-code` to omit them. Embedded
 configuration and referenced provenance still travel with the snapshot.
 
-Give the publisher permissions to read, list and write the destination
-prefix. Initial setup checks for legacy layouts, and repairs can check
-other retained manifests. Readers of current snapshots still need no
-listing access. HTTP(S) is read-only and cloud pushes reject `--delete`.
+Give the publisher permission to list, read, write and copy objects under
+the destination prefix and to delete its temporary objects. Push lists
+each selected dataset once, using additional pages as necessary. It
+compares sizes from the listing and reuses matching immutable files.
+Use `--verify` to download and checksum existing files. Readers of the
+current snapshot still need no listing access. HTTP(S) is read-only and
+cloud pushes reject `--delete`.
 
-Sync checks for conflicts before uploading, then writes data and provenance,
-manifests and finally each dataset's `latest`. Publication is per dataset.
-If a transfer stops, retry it with the same selection. Matching immutable
-files with the same size are reused. Use `--verify` to check their contents,
-which requires downloading them. A conflicting manifest always stops sync.
-Review any mismatch before using `--force` to repair a file.
+Sync checks for conflicts before writing. Each upload goes to a temporary
+key ending in `.upload-<unique ID>`. After verification the publisher
+copies the object to its final key and removes the temporary key. Data
+and provenance come first, then manifests, then each dataset's `latest`.
+Publication is independent for each dataset.
+
+**After an interruption**, fix any reported source problem and repeat the
+same push. A leftover temporary key is ignored on retry. If cleanup fails,
+the warning names the key you can remove after the writer stops. For a
+suspected bad upload from an older build, use `--verify` before publishing.
+Review mismatches before using `--force` to repair data files.
+
+A conflicting manifest always stops sync. If an older upload left a
+partial manifest, check the exact key against your trusted source and
+published history. Remove it and retry **only if you can confirm it was
+never published**. Preserve any published version and investigate the ID
+conflict separately.
 
 For a custom S3 endpoint, pass the [configured filesystem](#s3) directly.
 
@@ -2175,6 +2189,26 @@ from ionbus_parquet_cache.local_sync import sync_local
 sync_local("/data/market", "s3://example-bucket/market", mode="push",
            datasets=["Daily_prices"], filesystem=r2, dry_run=True)
 ```
+
+#### Uploading a site catalog
+
+`sync push` leaves the site's DuckDB catalog separate. For a new or changed
+listing, push the datasets first, then build the catalog and upload it to
+the location advertised in the site YAML. For example, if the cache root
+is `market` relative to the catalog, choose the command for your provider.
+
+```bash
+ionbus-cache publish site.yaml catalog.duckdb
+
+# Amazon S3
+aws s3 cp catalog.duckdb s3://example-bucket/catalog.duckdb
+
+# Google Cloud Storage
+gcloud storage cp catalog.duckdb gs://example-bucket/catalog.duckdb
+```
+
+Routine snapshot updates leave the listing unchanged and need no catalog
+upload.
 
 ## Federated Catalogs
 
@@ -2215,6 +2249,12 @@ so parallel workers can share a read-only catalog. Only an explicit
 `refresh` or `register` operation needs write access. Keep these operations
 in one process and outside long-running catalog queries. Connections retry
 briefly if another process holds a conflicting lock.
+
+**Known limit for large sites.** A refresh with many thousands of dataset
+listings can hold the local DuckDB write lock longer than a search retries.
+If a search fails with a lock error, retry after the refresh finishes.
+Schedule large imports outside busy periods. The number of snapshots per
+dataset does not affect the number of catalog listings.
 
 Imported caches require an alias even when their files are local. If both dataset kinds
 have the same name, dated wins by default. Pass
