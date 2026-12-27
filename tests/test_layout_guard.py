@@ -50,7 +50,9 @@ def test_legacy_commands_never_modify_v2(tmp_path):
     assert create_cache_main([str(config)]) == 1
     for src, dst in [(old, cache), (cache, old)]:
         for mode in ["push", "pull"]:
-            assert sync_cache_main([mode, str(src), str(dst), "--delete"]) == 1
+            assert (
+                sync_cache_main([mode, str(src), str(dst), "--delete"]) == 1
+            )
     with pytest.raises(SnapshotPublishError, match="1.x operation"):
         rename_cache(cache, "Daily_prices", "other")
     with pytest.raises(SnapshotPublishError, match="1.x operation"):
@@ -63,7 +65,13 @@ def test_legacy_commands_never_modify_v2(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "marker", ["latest", "_meta_data/p_1AAAAAA.parquet", "_upstream.json"]
+    "marker",
+    [
+        "latest",
+        "_meta_data/p_1AAAAAA.parquet",
+        "_meta_data/1AAAAAA.parquet",
+        "_upstream.json",
+    ],
 )
 def test_legacy_writer_stops_before_lock_and_source(tmp_path, marker):
     path = tmp_path / "p" / marker
@@ -90,16 +98,37 @@ def test_mixed_layout_reports_recovery(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["push", "pull"])
-def test_gcs_layout_guard(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("prefix", ["", "calendar_"])
+def test_gcs_layout_guard(tmp_path, monkeypatch, mode, prefix):
     root = "gs://bucket/cache"
     monkeypatch.setattr(
         gcs_utils,
         "gcs_find",
         lambda _: [
-            f"{root}/non-dated/calendar/_meta_data/calendar_1AAAAAA.parquet"
+            f"{root}/non-dated/calendar/_meta_data/{prefix}1AAAAAA.parquet"
         ],
     )
     paths = [str(tmp_path), root]
     if mode == "pull":
         paths.reverse()
     assert sync_cache_main([mode, *paths]) == 1
+
+
+@pytest.mark.parametrize("non_dated", [False, True])
+@pytest.mark.parametrize("prefix", ["", "prices_", "previous_name_"])
+def test_cleanup_without_latest_never_writes_scripts(
+    tmp_path, non_dated, prefix
+):
+    root = tmp_path / "non-dated" if non_dated else tmp_path
+    dataset = root / "prices"
+    meta = dataset / "_meta_data"
+    meta.mkdir(parents=True)
+    (meta / f"{prefix}1AAAAAA.parquet").touch()
+    folder = "_data/1AAAAAA" if non_dated else "year=Y2024"
+    data = dataset / folder / "data.parquet"
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b"live data")
+    before = _contents(tmp_path)
+    assert cleanup_cache_main([str(tmp_path), "--find-orphans"]) == 1
+    assert cleanup_cache_main([str(tmp_path), "--keep-days", "1"]) == 1
+    assert _contents(tmp_path) == before
