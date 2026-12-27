@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -179,6 +180,46 @@ def _connect(path, write, empty):
             time.sleep(0.025 * (2**attempt))
 
 
+@contextmanager
+def _writer_lock(path):
+    """Lock a stable sibling, since each publication replaces the database inode."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep this file across releases of the lock. Unlinking it could leave
+    # waiters on one inode while a second writer locks a newly created one.
+    with path.with_name(f".{path.name}.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        # Closing the file also releases the OS lock after errors or exit.
+        yield
+
+
+def _replace_catalog(staged, path):
+    # On Windows another process may still have the old file open.
+    for attempt in range(6):
+        try:
+            os.replace(staged, path)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.025 * (2**attempt))
+
+
+def _require_standalone(path):
+    if Path(f"{path}.wal").exists():
+        raise ValidationError(
+            f"Catalog {path} has a write-ahead log. Close other writers "
+            "and checkpoint the database before refreshing."
+        )
+
+
 class FederatedCatalog:
     """Combine complete site exports in a user-owned DuckDB database."""
 
@@ -190,27 +231,54 @@ class FederatedCatalog:
             )
         self._clients = {}
 
+    @staticmethod
+    def _check_tables(con):
+        tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
+        if not {"site_imports", "cache_aliases", *_TABLE_NAMES} <= tables:
+            raise ValidationError("Expected a local federation database")
+
     @contextmanager
-    def _connection(self, *, write=False):
-        """Keep reads shared across workers, including automatic alias binding."""
+    def _connection(self):
+        """A search on an uninitialized catalog leaves the filesystem untouched."""
         with _LOCK:
-            if write:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-            # An uninitialized catalog searches like an empty one. Only an
-            # explicit write should create the persistent database.
-            empty = not write and not self.path.exists()
-            with _connect(self.path, write, empty) as con:
-                tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
-                if not tables and (write or empty):
+            empty = not self.path.exists()
+            with _connect(self.path, False, empty) as con:
+                if empty:
                     self._initialize(con)
-                elif (
-                    not {"site_imports", "cache_aliases", *_TABLE_NAMES}
-                    <= tables
-                ):
-                    raise ValidationError(
-                        "Expected a local federation database"
-                    )
+                else:
+                    self._check_tables(con)
                 yield con
+
+    def _write(self, update):
+        """Serialize writers across processes. Readers only see closed copies.
+
+        The update can return an action to apply to in-memory state once
+        the new database is visible.
+        """
+        path = self.path.resolve()
+        with _writer_lock(path), TemporaryDirectory(dir=path.parent) as tmp:
+            staged = Path(tmp) / "combined.duckdb"
+            _require_standalone(path)
+            existing = path.exists()
+            if existing:
+                shutil.copy(path, staged)
+            with _connect(staged, True, False) as con:
+                if existing:
+                    self._check_tables(con)
+                else:
+                    self._initialize(con)
+                published = update(con)
+                con.execute("CHECKPOINT")
+            _require_standalone(staged)
+            with _connect(staged, False, False) as check:
+                self._check_tables(check)
+
+            # The existing process-local reader lock is needed only for
+            # the swap and the associated registry/client changes.
+            with _LOCK:
+                _replace_catalog(staged, path)
+                if published is not None:
+                    return published()
 
     @staticmethod
     def _initialize(con):
@@ -266,6 +334,7 @@ class FederatedCatalog:
                     raise ValidationError(
                         "Relocation requires an existing site and a new source"
                     )
+        rows = None
         try:
             rows = _fetch(
                 source, max_bytes, get_client, filesystem, anonymous
@@ -276,7 +345,8 @@ class FederatedCatalog:
                     "Relocation site ID does not match the new catalog"
                 )
             export = rows["export_info"][0]["export_id"]
-            with self._connection(write=True) as con:
+
+            def update(con):
                 con.execute("BEGIN")
                 previous = con.execute(
                     "SELECT site_id, export_id, epoch_us(refreshed_at) FROM site_imports WHERE source=?",
@@ -332,6 +402,9 @@ class FederatedCatalog:
                         [source, site, export],
                     )
                 con.execute("COMMIT")
+                return remember_client
+
+            def remember_client():
                 if relocate is not None:
                     self._clients.pop((original[0], site), None)
                 self._clients[source, site] = dict(
@@ -339,22 +412,31 @@ class FederatedCatalog:
                     filesystem=filesystem,
                     anonymous=anonymous,
                 )
+
+            self._write(update)
             return site
         except Exception as exc:
-            # Never persist client error messages containing credentials.
-            with self._connection(write=True) as con:
+            # Persist only the exception type, never credentials. Do not
+            # attempt another publication after a local storage failure.
+            if rows is not None and not isinstance(exc, ValidationError):
+                raise
+            error = type(exc).__name__
+
+            def record_failure(con):
                 if before is None:
                     con.execute(
                         """INSERT INTO site_imports(source, last_error)
                         VALUES (?, ?) ON CONFLICT DO NOTHING""",
-                        [source, type(exc).__name__],
+                        [source, error],
                     )
                 else:
                     con.execute(
                         """UPDATE site_imports SET last_error=? WHERE source=?
                         AND epoch_us(refreshed_at) IS NOT DISTINCT FROM ?""",
-                        [type(exc).__name__, source, before[1]],
+                        [error, source, before[1]],
                     )
+
+            self._write(record_failure)
             raise
 
     def status(self):
@@ -402,18 +484,22 @@ class FederatedCatalog:
                     f"Ambiguous catalog alias {alias!r}. Register a distinct alias."
                 )
             if matches:
-                return self._register(
+                bind = self._register(
                     con, registry, *matches[0], alias, None, {}, save=False
                 )
+                return bind()
 
     def register(
         self, registry, site_id, cache_id, *, alias=None, root=None, **auth
     ):
         """Bind one advertised cache to an explicit-only alias in this registry."""
-        with self._connection(write=True) as con:
+
+        def update(con):
             return self._register(
                 con, registry, site_id, cache_id, alias, root, auth, save=True
             )
+
+        return self._write(update)
 
     def _register(
         self, con, registry, site_id, cache_id, alias, root, auth, *, save
@@ -464,11 +550,17 @@ class FederatedCatalog:
             "SELECT name, kind FROM datasets WHERE site_id=? AND cache_id=?",
             key,
         ).fetchall()
-        registry._register_site(
-            alias, location, (self.path, site_id, cache_id), listings, auth
-        )
-        if not save:
+        identity = (self.path, site_id, cache_id)
+        settings = registry._prepare_site(alias, location, identity, auth)
+
+        def bind():
+            registry._register_site(alias, identity, listings, settings)
+            if save and saved and alias != saved:
+                registry._forget_site(saved, identity)
             return alias
+
+        if not save:
+            return bind
         if not saved:
             con.execute(
                 "INSERT INTO cache_aliases VALUES (?, ?, ?, ?)",
@@ -479,6 +571,4 @@ class FederatedCatalog:
                 "UPDATE cache_aliases SET alias=?,root=? WHERE site_id=? AND cache_id=?",
                 [alias, location, *key],
             )
-            if alias != saved:
-                registry._forget_site(saved, (self.path, site_id, cache_id))
-        return alias
+        return bind

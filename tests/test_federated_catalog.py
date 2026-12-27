@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from ionbus_parquet_cache import (
     FederatedCatalog,
     NonDatedParquetDataset,
     ValidationError,
+    federated_catalog,
 )
 from ionbus_parquet_cache.cli import main
 from ionbus_parquet_cache.docs.design.build_reference_cache import (
@@ -340,8 +342,10 @@ def test_automatic_alias_tracks_listing_changes(tmp_path):
     assert prices is not None
     catalog.refresh(source)
     assert registry.get_dataset("example_market:Daily_prices") is prices
+    stamp = db.stat().st_mtime_ns
     export(source, empty=True)
     catalog.refresh(source)
+    os.utime(db, ns=(stamp, stamp))
     assert registry.get_dataset("example_market:Daily_prices") is None
 
 
@@ -606,3 +610,94 @@ def test_saved_override_does_not_inherit_site_client(tmp_path):
     registry = CacheRegistry(catalog=reopened)
     assert registry.get_cache_path("us") == "s3://other/market"
     assert registry._remotes["us"][1]["filesystem"] is None
+
+
+def test_search_and_registration_during_refresh(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    source = site / "catalog.duckdb"
+    db = tmp_path / "db.duckdb"
+    catalog = FederatedCatalog(db)
+    catalog.refresh(source)
+    export(source, empty=True)
+    marker = tmp_path / "registering"
+    parent = str(Path(__file__).resolve().parents[2])
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join([parent, os.environ.get("PYTHONPATH", "")]),
+    )
+    code = """
+import sys
+from pathlib import Path
+from ionbus_parquet_cache import FederatedCatalog, CacheRegistry
+catalog = FederatedCatalog(sys.argv[1])
+assert len(catalog.search()) == 3
+Path(sys.argv[2]).touch()
+catalog.register(CacheRegistry(), "example", "market", alias="us")
+"""
+    update = federated_catalog._update_approvals
+    workers = []
+
+    def during_transaction(*args):
+        update(*args)
+        worker = subprocess.Popen([sys.executable, "-c", code, db, marker])
+        workers.append(worker)
+        deadline = time.monotonic() + 20
+        while not marker.exists():
+            assert worker.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        # The search finished, but the alias must wait for publication.
+        with pytest.raises(subprocess.TimeoutExpired):
+            worker.wait(timeout=0.3)
+
+    monkeypatch.setattr(
+        federated_catalog, "_update_approvals", during_transaction
+    )
+    try:
+        catalog.refresh(source)
+        assert workers[0].wait(timeout=20) == 0
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait()
+    assert catalog.search().empty
+    assert catalog.caches().alias.tolist() == ["us"]
+
+
+def test_catalog_publication_failure_and_retry(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    build_reference_cache(site)
+    source = site / "catalog.duckdb"
+    db = tmp_path / "db.duckdb"
+    catalog = FederatedCatalog(db)
+    catalog.refresh(source)
+    registry = CacheRegistry()
+    catalog.register(registry, "example", "market", alias="first")
+    export(source, empty=True)
+    initial = db.read_bytes()
+    files = set(tmp_path.iterdir())
+    replace = os.replace
+    attempts = []
+
+    def busy(src, dst):
+        attempts.append(dst)
+        if len(attempts) <= 2:
+            raise OSError("cannot publish")
+        if len(attempts) == 3:
+            raise PermissionError("busy")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", busy)
+    with pytest.raises(OSError, match="cannot publish"):
+        catalog.refresh(source)
+    with pytest.raises(OSError, match="cannot publish"):
+        catalog.register(registry, "example", "market", alias="second")
+    assert set(tmp_path.iterdir()) == files
+    assert db.read_bytes() == initial
+    assert len(catalog.search()) == 3
+    assert registry.get_cache_path("first") == site / "market"
+    assert "second" not in registry._sites
+    catalog.refresh(source)
+    assert attempts == [db] * 4
+    assert catalog.search().empty

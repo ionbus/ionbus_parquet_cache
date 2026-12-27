@@ -1014,17 +1014,22 @@ class CacheRegistry(_LegacyCacheRegistry):
         # A CLI refresh can change listings while a notebook stays open.
         # Rebind automatic aliases only, preserving explicit client settings.
         if self.catalog is not None and (
-            name not in self._caches
-            or (
-                name in self._automatic
-                and self._automatic[name]
-                != self.catalog.path.stat().st_mtime_ns
-            )
+            name not in self._caches or name in self._automatic
         ):
-            if self.catalog._bind_alias(self, name):
-                self._automatic[name] = self.catalog.path.stat().st_mtime_ns
-            elif name in self._automatic:
-                self._forget_site(name, self._sites[name][0])
+            # Sample before binding so a concurrent swap triggers a recheck.
+            try:
+                stat = self.catalog.path.stat()
+                version = (stat.st_dev, stat.st_ino, stat.st_mtime_ns)
+            except FileNotFoundError:
+                version = None
+            if (
+                name not in self._automatic
+                or self._automatic[name] != version
+            ):
+                if self.catalog._bind_alias(self, name):
+                    self._automatic[name] = version
+                elif name in self._automatic:
+                    self._forget_site(name, self._sites[name][0])
         return super().get_cache_path(name)
 
     def _forget_site(self, alias, identity):
@@ -1049,16 +1054,17 @@ class CacheRegistry(_LegacyCacheRegistry):
         """Register a local path or a hosted URL without opening a connection."""
         if name in self._sites:
             raise ValidationError("Alias belongs to a registered site")
-        self._add_cache(
-            name,
+        settings = self._cache_settings(
             path,
             get_client=get_client,
             filesystem=filesystem,
             anonymous=anonymous,
         )
+        self._add_cache(name, *settings)
 
-    def _add_cache(
-        self, name, path, *, get_client=None, filesystem=None, anonymous=False
+    @staticmethod
+    def _cache_settings(
+        path, *, get_client=None, filesystem=None, anonymous=False
     ):
         remote = None
         if isinstance(path, str) and path.startswith(("http://", "https://")):
@@ -1086,6 +1092,9 @@ class CacheRegistry(_LegacyCacheRegistry):
                 raise ValidationError("Remote options require a hosted cache")
         if remote:
             path = path.rstrip("/")
+        return path, remote
+
+    def _add_cache(self, name, path, remote):
         if self._caches.get(name) == path:
             previous = self._remotes.get(name)
             # Distinct clients can compare equal while using different credentials.
@@ -1109,13 +1118,16 @@ class CacheRegistry(_LegacyCacheRegistry):
                 self._cache_order.append(name)
         self._caches[name] = path
 
-    def _register_site(self, alias, location, identity, listings, auth):
+    def _prepare_site(self, alias, location, identity, auth):
         if alias in self._caches and (
             alias not in self._sites or self._sites[alias][0] != identity
         ):
             raise ValidationError(
                 "Alias already registered. Choose another alias."
             )
+        return self._cache_settings(location, **auth)
+
+    def _register_site(self, alias, identity, listings, settings):
         kinds = {}
         for name, kind in listings:
             kinds.setdefault(name, set()).add(
@@ -1123,7 +1135,7 @@ class CacheRegistry(_LegacyCacheRegistry):
                 if kind == "dated"
                 else DatasetType.NON_DATED
             )
-        self._add_cache(alias, location, **auth)
+        self._add_cache(alias, *settings)
         if alias in self._cache_order:
             self._cache_order.remove(alias)
         self._automatic.pop(alias, None)

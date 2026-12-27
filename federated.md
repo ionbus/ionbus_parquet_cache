@@ -281,10 +281,14 @@ of a new export.
    querying. Require real core tables, reject views in their place and
    validate expected column types. Import only known columns. Register
    trusted sites only.
-5. Validate the downloaded file before replacing that site's listings in a
-   single local transaction. Roll back on failure. Keep aliases and previous
-   results, and record the last successful sync and any error. A successful
-   complete refresh can remove old entries.
+5. Validate the download, then acquire the local writer lock shared by
+   refreshes, alias registrations and status updates. Copy the current
+   combined database into a temporary directory beside it. Replace the
+   site's listings in a transaction on the copy, checkpoint, close and
+   reopen read-only to verify the tables. Publish with `os.replace`.
+   Searches can use the previous file throughout the import. Failed imports
+   retain previous listings and aliases. Record the error type separately
+   only if a newer refresh has not superseded the failed one.
 
 Test a refresh while an earlier download is in progress and interrupt a
 publisher before replacement. Verify each completed download matches one

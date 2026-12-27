@@ -2246,15 +2246,15 @@ registry.pull("example_market:Daily_prices", "/data/copy")
 Creating a registry and reading an ordinary local cache leave the catalog
 unopened. Searches and automatic alias lookups use read-only connections,
 so parallel workers can share a read-only catalog. Only an explicit
-`refresh` or `register` operation needs write access. Keep these operations
-in one process and outside long-running catalog queries. Connections retry
-briefly if another process holds a conflicting lock.
+`refresh` or `register` operation needs write access.
 
-**Known limit for large sites.** A refresh with many thousands of dataset
-listings can hold the local DuckDB write lock longer than a search retries.
-If a search fails with a lock error, retry after the refresh finishes.
-Schedule large imports outside busy periods. The number of snapshots per
-dataset does not affect the number of catalog listings.
+Searches keep using the previous catalog while a refresh builds a new
+copy. Once the copy passes validation, Ionbus replaces the local file
+in one step. Allow space for an extra copy in the same directory.
+Refreshes and alias registrations take turns using a hidden lock file
+beside the catalog. Leave that file in place even when no writer is active.
+On Windows, if replacement fails because another program has the file
+open, close it and retry the update.
 
 Imported caches require an alias even when their files are local. If both dataset kinds
 have the same name, dated wins by default. Pass
