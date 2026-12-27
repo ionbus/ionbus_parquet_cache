@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass, replace
+from itertools import chain
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ from ionbus_parquet_cache.object_snapshots import (
 from ionbus_parquet_cache.snapshot_manifest import local_path, relative_path
 
 _LOG = logging.getLogger(__name__)
+_S3_COPY_LIMIT = 5 * 1024**3
 
 
 @dataclass(frozen=True)
@@ -258,6 +260,17 @@ class ObjectPush:
             )
 
     def finish(self, dry_run):
+        # Publication uses a single CopyObject after staging. Check the
+        # entire plan before uploading anything, including on a dry run.
+        if self.factory.provider == "S3":
+            for item in chain(
+                self.files.values(), self.manifests, self.pointers
+            ):
+                if item.size > _S3_COPY_LIMIT:
+                    raise SyncError(
+                        f"{item.key} ({item.size} bytes) exceeds the S3 "
+                        "single-copy limit of 5 GiB. Use smaller files."
+                    )
         selected = []
         for items, verify in (
             (self.files.values(), self.verify),

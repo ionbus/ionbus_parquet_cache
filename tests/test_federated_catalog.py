@@ -701,3 +701,27 @@ def test_catalog_publication_failure_and_retry(tmp_path, monkeypatch):
     catalog.refresh(source)
     assert attempts == [db] * 4
     assert catalog.search().empty
+
+
+def test_windows_writer_waits_only_for_contention(tmp_path, monkeypatch):
+    import errno
+    from types import SimpleNamespace
+
+    attempts = []
+
+    def locking(fd, mode, size):
+        attempts.append((fd, mode, size))
+        if len(attempts) <= 12:
+            raise PermissionError(errno.EACCES, "busy")
+        if len(attempts) > 13:
+            raise OSError(errno.EBADF, "bad descriptor")
+
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", SimpleNamespace(locking=locking, LK_NBLCK=2)
+    )
+    monkeypatch.setattr(federated_catalog.time, "sleep", lambda _: None)
+    with (tmp_path / "writer.lock").open("a+b") as lock:
+        federated_catalog._lock_windows(lock)
+        assert attempts == [(lock.fileno(), 2, 1)] * 13
+        with pytest.raises(OSError, match="bad descriptor"):
+            federated_catalog._lock_windows(lock)

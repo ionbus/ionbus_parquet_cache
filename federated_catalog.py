@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import time
@@ -180,6 +181,21 @@ def _connect(path, write, empty):
             time.sleep(0.025 * (2**attempt))
 
 
+def _lock_windows(lock):
+    import msvcrt
+
+    # LK_LOCK gives up after ten tries. Wait for contention only.
+    lock.seek(0)
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            time.sleep(0.1)
+
+
 @contextmanager
 def _writer_lock(path):
     """Lock a stable sibling, since each publication replaces the database inode."""
@@ -188,10 +204,7 @@ def _writer_lock(path):
     # waiters on one inode while a second writer locks a newly created one.
     with path.with_name(f".{path.name}.lock").open("a+b") as lock:
         if os.name == "nt":
-            import msvcrt
-
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            _lock_windows(lock)
         else:
             import fcntl
 

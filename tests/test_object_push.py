@@ -340,3 +340,20 @@ def test_push_preflight_lists_once_without_per_file_checks(bucket):
     (selector,) = requests
     assert selector.base_dir == f"bucket/cache/{NAME}"
     assert selector.recursive
+
+
+def test_s3_copy_limit_checked_before_any_upload(bucket, monkeypatch):
+    src, url, client, root = bucket
+    options = {"mode": "push", "filesystem": client, "datasets": [NAME]}
+    # Make the manifest too large even though the data files fit.
+    limit = (src / NAME / "_meta_data" / f"{LAST}.parquet").stat().st_size
+    monkeypatch.setattr(object_push, "_S3_COPY_LIMIT", limit - 1)
+    if url.startswith("gs://"):
+        assert sync_local(src, url, **options)
+        return
+    for preview in (True, False):
+        with pytest.raises(SyncError, match="5 GiB"):
+            sync_local(src, url, dry_run=preview, **options)
+        assert not root.exists()
+    monkeypatch.setattr(object_push, "_S3_COPY_LIMIT", limit)
+    assert sync_local(src, url, **options)

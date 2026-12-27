@@ -2169,6 +2169,16 @@ copies the object to its final key and removes the temporary key. Data
 and provenance come first, then manifests, then each dataset's `latest`.
 Publication is independent for each dataset.
 
+**S3 file size.** Each new file must fit in a single S3 copy request
+(5 GiB maximum). The limit applies per file, so a larger dataset can
+still be pushed in smaller partitions. Both preview and push check the
+planned uploads before writing. S3-compatible services may set lower limits.
+
+The first push uploads files one at a time. Later pushes skip matching
+files. The publishing account needs permission to read, list, write,
+copy and delete temporary objects. GCS push has been tested with a local
+filesystem substitute. Live GCS publishing remains unverified.
+
 **After an interruption**, fix any reported source problem and repeat the
 same push. A leftover temporary key is ignored on retry. If cleanup fails,
 the warning names the key you can remove after the writer stops. For a
