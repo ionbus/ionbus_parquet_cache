@@ -104,6 +104,7 @@ large datasets without loading the full table into a pandas DataFrame.
   - [Reading across multiple caches](#reading-across-multiple-caches)
   - [Discovering available datasets](#discovering-available-datasets)
 - [Hosted Caches](#hosted-caches)
+  - [Performance considerations](#performance-considerations)
   - [Registering a hosted cache](#registering-a-hosted-cache)
   - [HTTP and HTTPS](#http-and-https)
   - [S3](#s3)
@@ -727,6 +728,9 @@ Use [Hosted Caches](#hosted-caches) to read from HTTP, HTTPS, S3 or GCS
 when you know the cache root. If a site publishes a catalog, see
 [Federated Catalogs](#federated-catalogs) to search for datasets offline
 and register caches by site and name.
+
+See [Performance considerations](#performance-considerations) for help
+choosing between remote reads and a local copy.
 
 ## Updating Data
 
@@ -1981,6 +1985,38 @@ print(summary_df)
 ```
 
 ## Hosted Caches
+
+### Performance considerations
+
+**Bring the computation to the data whenever practical.** The same dataset
+APIs work with local and hosted caches, so you can choose where to run a
+workload based on how often it reads the same data.
+
+- For exploration and occasional queries, read directly from the hosted cache.
+- For repeated analysis or backtesting,
+  [pull a local copy](#pull-hosted-snapshots-for-offline-use).
+- For large datasets that are impractical to copy, run the application
+  close to the storage, ideally on a low-latency network.
+
+The [IonBus FinTech ES1 benchmark](https://github.com/ionbus/ionbus_fintech/blob/main/examples/benchmark_es1.py)
+used `ionbus_fintech` to build a continuous, multiplicatively adjusted
+E-mini S&P 500 futures series for 5,867 trading dates from 1999 to 2022.
+It opened the daily dataset, read the roll schedules, used DuckDB to join
+contract prices to holding periods, and calculated adjusted closes.
+The results matched exactly and took about **45 ms locally** and
+**1,215 ms over HTTPS**.
+
+To try it, follow the [FinTech walkthrough](https://github.com/ionbus/ionbus_fintech/blob/main/docs/futures-rolls.md#try-the-sample-caches)
+to clone the [sample caches](https://github.com/ionbus-data) and run
+`python examples/benchmark_es1.py` from the FinTech checkout. The benchmark
+runs locally by default. A remote comparison requires `--source both`
+and an explicit `--site` URL.
+
+The measured network round-trip time (RTT) was about **44 ms**. Even a
+request for a seven-byte snapshot ID took about one round trip on an
+existing HTTPS connection. Those delays add up when one request must
+finish before the next can start. Your results will depend on network
+latency, storage, and the number and size of files read.
 
 ### Registering a hosted cache
 
